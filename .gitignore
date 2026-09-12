@@ -36,6 +36,8 @@ MANIFEST
 pip-log.txt
 pip-delete-this-directory.txt
 
+.zcode
+
 # Unit test / coverage reports
 htmlcov/
 .tox/
@@ -47,7 +49,7 @@ coverage.xml
 *.cover
 .hypothesis/
 .pytest_cache/
-
+report_ppt/
 # Translations
 *.mo
 *.pot

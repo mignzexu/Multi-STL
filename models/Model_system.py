@@ -127,6 +127,10 @@ class System(l.LightningModule):
 
         self.recoder = Recorder(self.configs)
 
+        # checkpoint 统一按验证集物理量 MSE（val_mse）挑选，输出为单一模态。
+        if "mse" not in set(map(str, getattr(configs, "metrics", []) or [])):
+            raise ValueError("数据配置的 metrics 需包含 'mse'，才能按验证 MSE 挑选 checkpoint。")
+
         self.best_valid_loss = float("inf")
         self.best_valid_epoch = 0
 
@@ -330,6 +334,9 @@ class System(l.LightningModule):
 
         if self._is_global_zero():
             self.recoder.train_step(avg_loss, self.current_lr())
+            # 每轮训练结束时统一保存一次，保证 metrics.json 中该轮 train/valid 都已写入
+            # （Lightning 中验证 hook 先于 on_train_epoch_end 执行，在此处保存可避免最后一轮 train 缺失）。
+            self.recoder.save_process()
 
     # =========================
     # validation
@@ -367,7 +374,7 @@ class System(l.LightningModule):
 
         # 这里不要 sync_dist=True。
         # avg_loss_tensor 已经是全 rank 平均值。
-        # ModelCheckpoint(monitor="val_loss") 会读取这个 val_loss。
+        # val_loss 仅作记录与进度条显示；checkpoint 挑选用的是下方上报的 val_mse。
         self.log(
             "val_loss",
             avg_loss_tensor.detach(),
@@ -379,19 +386,41 @@ class System(l.LightningModule):
 
         self._reduce_recorder_accumulators()
 
+        # 所有 rank 都要计算并复位：取到全局指标供 checkpoint 监控，
+        # 同时避免 DDP 下非 rank0 累加器不复位导致后续轮次指标重复累加。
+        metrics = self.recoder.metrics_statistics()
+
         if self._is_global_zero():
-            self.recoder.valid_step(avg_loss)
+            self.recoder.valid_step(avg_loss, metrics=metrics)
 
-            if avg_loss < self.best_valid_loss:
-                self.best_valid_loss = avg_loss
-                self.best_valid_epoch = self.current_epoch + 1
-                print(
-                    f"当前最佳验证损失: {self.best_valid_loss:.6f}, "
-                    f"发生在第{self.best_valid_epoch}轮",
-                    flush=True,
-                )
+        # 验证跑完、该轮指标计算完成后，取本轮验证 MSE 作为 checkpoint 挑选判据
+        # （单输出模态，即该类别的 mse；与 metrics.json 里 valid 的 mse 同源同值）。
+        values = [
+            float(cate_metrics["mse"])
+            for cate_metrics in metrics.values()
+            if "mse" in cate_metrics
+        ]
+        if not values:
+            raise RuntimeError("本轮验证指标中未取到 mse，无法按验证 MSE 挑选 checkpoint。")
 
-            self.recoder.save_process()
+        monitor_value = sum(values) / len(values)
+        self.log(
+            "val_mse",
+            torch.tensor(float(monitor_value), device=self.device),
+            on_step=False,
+            on_epoch=True,
+            prog_bar=True,
+            sync_dist=False,
+        )
+
+        if self._is_global_zero() and monitor_value < self.best_valid_loss:
+            self.best_valid_loss = monitor_value
+            self.best_valid_epoch = self.current_epoch + 1
+            print(
+                f"当前最佳验证MSE: {self.best_valid_loss:.4e}, "
+                f"发生在第{self.best_valid_epoch}轮",
+                flush=True,
+            )
 
     # =========================
     # test

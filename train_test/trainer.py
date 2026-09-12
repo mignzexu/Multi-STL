@@ -28,13 +28,15 @@ class Trainer(object):
         self.val_data = self._build_dataloader(
             dataset=self.val_dataset,
             shuffle=False,
-            drop_last=True,
+            drop_last=False,
         )
 
+        # checkpoint 统一按验证集物理量 MSE 挑选：
+        # 由 System.on_validation_epoch_end 在每轮验证结束、指标计算完成后上报 val_mse。
         self.checkpoint_callback = ModelCheckpoint(
             dirpath=self.ckpt_dir,
-            filename="epoch{epoch:03d}-val_loss{val_loss:.6f}",
-            monitor="val_loss",
+            filename="epoch{epoch:03d}-val_mse{val_mse:.6f}",
+            monitor="val_mse",
             mode="min",
             save_top_k=1,
             save_last=True,

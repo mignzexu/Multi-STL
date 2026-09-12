@@ -54,9 +54,10 @@ class Recorder(object):
         self.historical_metrics[str(self.current_epoch)]["train"]["loss"] = float(loss)
         self.historical_metrics[str(self.current_epoch)]["train"]["lr"] = float(lr)
 
-    def valid_step(self, loss):
+    def valid_step(self, loss, metrics=None):
         self.historical_metrics[str(self.current_epoch)]["valid"]["loss"] = float(loss)
-        metrics = self.metrics_statistics()
+        if metrics is None:
+            metrics = self.metrics_statistics()
         self.historical_metrics[str(self.current_epoch)]["valid"].update(metrics)
 
     def test_step(self):

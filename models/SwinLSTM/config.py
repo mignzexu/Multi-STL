@@ -7,7 +7,6 @@ class SwinLSTM_Config:
             "patch_size": 2,
             "window_size": 4,
             "embed_dim": 128,
-            "batch_size": 16,
             "scheduler": "onecycle",
             "learning_rate": 1e-04,
             "initial_lr": 1e-02,

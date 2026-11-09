@@ -16,7 +16,6 @@ def create_args():
 
     #运行模式
     parser.add_argument('--train', action='store_true', default=False, help='训练')
-    parser.add_argument('--retrain', action='store_true', default=False, help='再训练')
     parser.add_argument('--test', action='store_true', default=False, help='测试')
 
     # 训练和硬件配置
@@ -32,6 +31,8 @@ def create_args():
     # 选择配置
     parser.add_argument('--data_config',"-dc", type=str, default= "test", help='数据集配置文件')
     parser.add_argument('--model_config',"-mc", type=str, default= None, help='模型配置文件')
+    parser.add_argument('--train_stage', "-ts", type=str, default='Stage1', help='模型项目内的训练阶段，例如 Stage1 或 Stage2')
+    parser.add_argument('--prework', type=str, choices=['manual', 'default'], default='manual', help='来源工程确认模式；仅需要预训练来源的网络读取')
 
     #测试指令
     parser.add_argument('--save', action='store_true', default=False, help='是否保存预测图')
@@ -114,11 +115,13 @@ def train(configs):
         if not os.path.exists(obj_dir):
             os.makedirs(obj_dir)
         else:
+            if configs.load_model.lower() == 'test2':
+                raise ValueError(f"工程 {configs.ex_name} 已存在；Test2 禁止覆盖工程，请更换 --ex_name")
             if input(f"工程 {configs.ex_name} 已存在，是否替换？(y/n)") == "y":
                 shutil.rmtree(obj_dir)
                 os.makedirs(obj_dir)
             else:
-                raise ValueError(f"工程 {configs.ex_name} 已存在，请 retrain 或更换工程名")
+                raise ValueError(f"工程 {configs.ex_name} 已存在，请更换工程名")
     else:
         os.makedirs(obj_dir, exist_ok=True)
     data_loader = Dataset_Instrument(configs)
@@ -137,9 +140,10 @@ def train(configs):
     model = model_loader.model
     print(f"模型{configs.load_model}创建完成\n")
     
-    with open(os.path.join(obj_dir, "obj_config.json"), "w", encoding="utf-8") as f:
-        save_configs = vars(configs)
-        json.dump(save_configs, f, ensure_ascii=False, indent=4) 
+    if not is_dist_child_process():
+        with open(os.path.join(obj_dir, "obj_config.json"), "w", encoding="utf-8") as f:
+            save_configs = vars(configs)
+            json.dump(save_configs, f, ensure_ascii=False, indent=4)
 
     print("配置文件保存成功\n")
 
@@ -172,6 +176,13 @@ def test(configs):
         test_configs.device = configs.device
         test_configs.gpu_count = configs.gpu_count
         test_configs.devices = configs.devices
+        if test_configs.load_model.lower() == 'test2':
+            test_configs.prework = configs.prework
+            test_configs.work_dirs = configs.work_dirs
+            test_configs.obj_dir = obj_dir
+            test_configs.data_dir = configs.data_dir
+            test_configs.train = False
+            test_configs.test = True
 
         print("工程配置文件加载成功\n")
         
@@ -269,7 +280,7 @@ if __name__ == '__main__':
     from Instrument.datasets import Dataset_Instrument
     from train_test import Trainer, Tester
 
-    if not (configs.train or configs.retrain or configs.test) :
+    if not (configs.train or configs.test) :
         raise ValueError("至少需要加载训练集或测试集")
 
     if configs.train :

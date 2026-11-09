@@ -349,6 +349,7 @@ python main.py --train -ex wb_exp -ds weatherbench -mod gsta
 | `--data_dir` | | `/shares/weather/Split_Data` | 数据根目录 |
 | `--save` | | `False` | 测试时保存预测输出 |
 | `--save_config` | `-sc` | `False` | 保存配置文件副本 |
+| `--prework` | | `None` | 预训练工程名（多段训练，见「多段训练」章节） |
 
 ### 动态配置键
 
@@ -366,6 +367,48 @@ python main.py --train -ex wb_exp -ds weatherbench -mod gsta
 | `metrics` | 数据集 | 评价指标列表 |
 | `std_method` | 数据集 | 标准化方法（`z_score`/`z_score_sd`/`None`） |
 | `std_params` | 数据集 | 运行时计算的标准化参数（mean/std） |
+
+## 多段训练（预训练 → 冻结 → 接入新模型）
+
+适用场景：先独立训练一个模型（阶段1，保存为独立工程目录），再以它为预训练骨干，**冻结其参数、只训练新增模块**（阶段2）。试验模型为 `models/test2/`（两三层卷积占位网络，用于调试多段训练机制，注册键 `test2`）；机制与具体模型解耦，可照此接入真实骨干。
+
+### 工作方式
+
+- 阶段2模型在 `get_model()` 中读取 `work_dirs/<prework>/obj_config.json`（阶段1保存的完整配置快照），用其中的超参（`load_model`、`in_category`、`total_seq`、`img_size`、`t2_hid` 等）**重建预训练时的骨干**，保证结构与权重一致；
+- 从 `work_dirs/<prework>/model/` 解析 checkpoint 并加载：`best`（文件名内嵌 val_mse 最小，即 `epoch...-val_mse....ckpt`）或 `last`（`last.ckpt`）；自动剥离 Lightning ckpt 的 `model.` 属性前缀，兼容裸 state_dict；
+- **前置判定**：加载时打印匹配/缺失/形状不匹配统计；可载入键数为 0（ckpt 与模型对不上）直接报错；
+- 两种训练由 `-mc` 区分：`default`（config1，整体从头训练）/ `ft`（config2，冻结 prework 骨干、只训新模块）；
+- 每段训练各自保存独立工程目录，阶段2的 `obj_config.json` 记录 `prework` 来源（溯源）；
+- 优化器只收录可训练参数（`trainable_parameters`），冻结骨干不进优化器；冻结骨干在训练中保持 eval。
+
+### 用法
+
+```bash
+# 阶段1：小卷积模型从头训练（几轮即可验证机制）
+python main.py --train -ex t2_s1 -mod test2 -ds weatherbench -dc wind_3s -mc default -gpus 0 -e 2
+
+# 阶段2：--prework 指向阶段1工程，重建骨干、加载权重、冻结，只训精修头
+python main.py --train -ex t2_s2 -mod test2 -dc wind_3s -mc ft -prework t2_s1 -gpus 0 -e 2
+
+# 测试（现有流程不变）
+python main.py --test -ex t2_s2 -b 8 --save
+```
+
+### config2（`-mc ft`）注入的键
+
+| 键 | 默认 | 说明 |
+|----|------|------|
+| `freeze_pretrained` | `True` | 加载后冻结骨干 |
+| `pretrained_choice` | `best` | `best` / `last` |
+| `pretrained_strict` | `False` | `True` 时任何键不匹配/缺失直接报错 |
+| `t2_hid` / `t2_head_hid` / `t2_kernel` | 8 / 8 / 3 | 骨干与精修头的宽度、卷积核（试验超参） |
+
+### 注意事项与扩展
+
+- 冻结 + 多卡 DDP 需 `-sty ddp_find_unused_parameters_true`（冻结参数不产生梯度）。
+- 阶段2数据配置的输入变量需与预训练一致（骨干按 prework 配置重建，其输入通道固定）；不一致会在前置判定中报形状不匹配。
+- 接入其它预训练骨干：在 `models/test2/model.py` 的 `_BACKBONE_BUILDERS` 注册构建函数，例如 `"gsta": lambda cfg: gSTA_Model(cfg)`。
+- 本机/集群可运行 `python -m models.test2.model` 做机制自检（不依赖数据集：前向形状、冻结无梯度、head 有梯度、伪造 prework 加载）。
 
 ## 许可证
 

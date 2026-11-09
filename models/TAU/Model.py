@@ -99,8 +99,19 @@ class Model(System):
             lr=self.configs.learning_rate,
             weight_decay=self.configs.weight_decay,
         )
+        # 对齐 OpenSTL tp/t2m/uv10/tcc 的实际运行行为：TAU 配置缺 sched 行，
+        # 按默认 onecycle 训练（TAU_weather_b32 日志实证），而非 cosine。
+        scheduler = optim.lr_scheduler.OneCycleLR(
+            optimizer,
+            max_lr=self.configs.learning_rate,
+            total_steps=self.trainer.estimated_stepping_batches,
+            pct_start=0.3,
+        )
         self._last_configured_optimizer = optimizer
-        return {"optimizer": optimizer}
+        return {
+            "optimizer": optimizer,
+            "lr_scheduler": {"scheduler": scheduler, "interval": "step"},
+        }
 
     def diff_div_reg(self, pred_y, batch_y, tau=0.1, eps=1e-12):
         batch_size, timesteps, channels = pred_y.shape[:3]

@@ -197,5 +197,16 @@ class Model_Instrument:
 
             self.model = Model
 
+        elif self.model_name == "test2":
+            from models.test2.Config import Test2_Config
+            from models.test2.Model import resolve_model
+
+            if self.mode == 'train' :
+                config_name = self.configs.model_config
+                model_config = Test2_Config(config_name, self.configs.train_stage).model_config
+                self.configs = config_update(self.configs, model_config)
+
+            self.model = resolve_model(self.configs)
+
         else:
             raise NotImplementedError(f'{self.model_name} model not implemented')

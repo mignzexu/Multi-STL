@@ -11,7 +11,6 @@ class MMVP_Config:
             "learning_rate": 1e-03,
             "initial_lr": 1e-02,
             "lr_min": 1e-06,
-            "batch_size": 16,
             "drop_path" : 0.1,
             "drop":0.0,
             "optimizer": "adam",

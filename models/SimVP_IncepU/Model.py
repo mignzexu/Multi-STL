@@ -8,6 +8,11 @@ from types import SimpleNamespace
 import torch
 from torch import optim
 
+try:
+    from timm.scheduler.cosine_lr import CosineLRScheduler
+except ImportError:
+    CosineLRScheduler = None
+
 if __package__ in (None, ""):
     PROJECT_ROOT = Path(__file__).resolve().parents[2]
     if str(PROJECT_ROOT) not in sys.path:
@@ -97,8 +102,33 @@ class Model(System):
             lr=self.configs.learning_rate,
             weight_decay=self.configs.weight_decay,
         )
+        if CosineLRScheduler is None:
+            raise ImportError("SimVP_IncepU requires timm CosineLRScheduler")
+        scheduler = CosineLRScheduler(
+            optimizer,
+            t_initial=self.configs.epoch,
+            lr_min=self.configs.lr_min,
+            warmup_t=self.configs.warmup_t,
+            t_in_epochs=True,
+            k_decay=self.configs.k_decay,
+        )
         self._last_configured_optimizer = optimizer
-        return {"optimizer": optimizer}
+        return {
+            "optimizer": optimizer,
+            "lr_scheduler": {"scheduler": scheduler, "interval": "epoch"},
+        }
+
+    def lr_scheduler_step(self, scheduler, metric):
+        if CosineLRScheduler is not None and isinstance(scheduler, CosineLRScheduler):
+            trainer = self.__dict__.get("_trainer")
+            current_epoch = getattr(trainer, "current_epoch", 0)
+            scheduler.step(epoch=current_epoch)
+            return
+
+        if metric is None:
+            scheduler.step()
+        else:
+            scheduler.step(metric)
 
     def training_step(self, batch, batch_idx):
         batch_x, batch_y = batch

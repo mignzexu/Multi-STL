@@ -1,29 +1,29 @@
 # 进阶（L2）— 多段训练 / 冻结骨干 / 分段式模型
 
 场景：先训练模型 A（阶段1），再以 A 为**冻结骨干**训练新增模块（阶段2）。
-仓库有两套机制，**新模型用 stage_sources**，test2 是机制原型与文档。
 
-## stage_sources.py（现行机制，推荐）
+## 模型目录内自包含来源加载（现行规范）
 
-使用者：ArchesWeatherGen / LaDCast / TianXingS2S / DuoCast / SSLDM_ISI /
-WeatherRF / DiffWind / CasCast。用法（以 DuoCast 为例 grep 可见）：
+按照**模型完全自包含原则**，不再使用 `models/` 顶层公共文件；每个多阶段模型在**各自目录的 `utils.py`**
+（或 `Stage2/` 内部模块如 `FlowCast/Stage2/codec_source.py`）中独立实现来源读取与冻结加载：
 
 ```python
-from ..stage_sources import FrozenStage, read_source, verify_source
+from .utils import FrozenStage, read_source, verify_source
 
 project, source_cfg, ckpt, signature = read_source(
     configs, configs.source_project, "backbone", match_sequence=True)
 verify_source(project, ckpt, signature, "backbone")   # 加载前后校验 sha256
-backbone = FrozenStage(...)                            # 冻结包装，forward 直通
+backbone = FrozenStage(project, NetworkClass)          # 冻结包装，锁定 eval，forward 直通
 ```
 
-read_source 的强校验（任何一条不过直接报错）：
+`read_source` / `FrozenStage` 的典型强校验（参考各模型内 `utils.py`）：
 
 - 来源必须是 `work_dirs/` 下的工程名（防路径逃逸）
 - `in_category / out_category / img_size / std_method / std_params`
-  （match_sequence=True 时加 `total_seq`）与当前配置**完全一致**
+  （`match_sequence=True` 时加 `total_seq`）与当前配置**完全一致**
 - `model/` 下**恰好一个** `epoch*.ckpt`（多了少了都报错——所以阶段1工程要干净）
 - config 与 ckpt 的 sha256 签名在加载期间不得变化
+- 恢复权重时剥离 Lightning 的 `model.` 前缀、`strict=True` 加载并锁定 `requires_grad_(False)` + `eval()`
 
 ## test2 原型（机制样例 + 文档）
 
@@ -62,12 +62,8 @@ models/<Name>/
 ## 验证命令
 
 ```bash
-# stage_sources 的使用者
-grep -rl "stage_sources import" models/
-# 强校验逻辑
-sed -n '1,60p' models/stage_sources.py
-# test2 机制自检（无需数据）
-python -m models.test2.model
+# 查看自包含 utils.py 示例
+sed -n '1,60p' models/ArchesWeatherGen/utils.py
 # test2 权威文档
 sed -n '1,60p' models/test2/README.md
 ```

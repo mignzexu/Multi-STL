@@ -33,7 +33,7 @@ python -c "
 import json; c = json.load(open('work_dirs/<ex>/obj_config.json'))
 print(f\"python main.py --train -ex rerun -mod {c['load_model']} -ds {c['dataset']} -dc {c['data_config']} -b {c['batch_size']} -e {c['epoch']}\")"
 
-# 3. 多段训练溯源：阶段2快照里可查来源工程（stage_sources 的 read_source 也读它）
+# 3. 多段训练溯源：阶段2快照里可查来源工程（各模型自包含 utils.py 中的 read_source 也读它）
 python -c "import json; print(json.load(open('work_dirs/<ex2>/obj_config.json')).get('train_stage'))"
 ```
 

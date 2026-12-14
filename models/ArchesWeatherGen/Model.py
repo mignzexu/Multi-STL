@@ -2,10 +2,9 @@
 
 import torch
 
-from models.ensemble import latitude_weights, rollout_ensemble
+from .utils import FrozenStage, latitude_weights, read_source, rollout_ensemble, verify_source
 
 from ..Model_system import System
-from ..stage_sources import FrozenStage, read_source, verify_source
 from .Arches_model import ArchesResidual, SurfaceForecast
 from .config import stage_name
 

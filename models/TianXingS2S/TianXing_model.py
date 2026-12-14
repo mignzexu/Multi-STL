@@ -5,7 +5,7 @@ from diffusers import UniPCMultistepScheduler, VQModel
 from torch import nn
 from torch.nn import functional as F
 
-from models.ensemble import latitude_weights
+from .utils import latitude_weights
 
 from .schema import ATMOSPHERE_LATENTS, BOUNDARY_LATENTS, FIELD_NAMES, GROUPS, LATENT_NAMES, PUBLISHED_FIELDS
 from .upstream.diffusion_model import Diffusion_Model

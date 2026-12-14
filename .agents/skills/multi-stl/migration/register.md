@@ -6,18 +6,23 @@
 > `Instrument/models.py` 的一个 elif 分支。**不改任何其他文件**（含 main.py、
 > Model_system.py、train_test/、utils/、dataset/ 及其他模型目录）。
 
-## 第一步：目录四件套
+## 第一步：目录结构与各文件职责（严格分工、完全自包含）
 
-```
+```text
 models/<YourName>/
-├── __init__.py        # from .Model import Model; from .config import X_Config
-├── Model.py           # System 子类
-├── config.py          # Config 类
-└── <name>_model.py    # 网络实现（所有源码整合于此，禁止引用 origin/）
+├── __init__.py        # 导出 Model 和 <X>_Config（多阶段导出 resolve_model）
+├── Model.py           # 高度定制的 System 子类（只写训练/验证/推理/优化器与框架对接）
+├── <name>_model.py    # 纯网络结构定义（主打 nn.Module 层与前向计算，禁止引用 origin/）
+├── config.py          # 模型超参配置类
+├── utils.py           # 可选：统一存放该模型所需的全部工具函数/兼容补丁/冻结加载器
+├── loss.py            # 可选：自定义损失函数
+└── layer_p.json       # 可选：多卡层分配策略表（多阶段模型放各自 Stage*/ 目录）
 ```
 
-命名注意：注册键用小写（如 `yourname`），目录可用驼峰；`-mod` 匹配时
-`lower()` 后比较。
+**职责边界硬要求**：
+- `Model.py` 专管 System 定制逻辑，`<name>_model.py` 专管 `nn.Module` 网络层；需要任何辅助工具函数时，**新建当前模型目录内的 `utils.py` 统一存放，不要硬塞进前两者**；
+- **禁止在 `models/` 顶层放公共 `.py`，禁止跨模型目录东引西引**；宁可各模型自己的 `utils.py` 存在重复，也要保证每个模型作为独立整体可随时单独优化或删除。
+- 命名注意：注册键用小写（如 `yourname`），目录可用驼峰；`-mod` 匹配时 `lower()` 后比较。
 
 ## 第二步：Config 类三种形态（选一）
 

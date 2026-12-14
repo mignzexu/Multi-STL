@@ -18,40 +18,21 @@ System 同时内置多卡层分配类 **`LayerParallel`**（在 `on_fit_start` /
 
 Hook 流程的完整解释在 `internals.md`（L3）。
 
-## stage_sources.py — 多段冻结加载（现行机制）
+## 自包含目录结构约定（硬规矩）
 
-给"预训练骨干 + 新增模块"的两段式训练用（ArchesWeatherGen / LaDCast /
-TianXingS2S / DuoCast / SSLDM_ISI / WeatherRF / DiffWind / CasCast 均基于它）：
+`models/` 顶层**只保留公共基类 `Model_system.py`、文档/测试与各独立模型目录**；严禁在 `models/` 顶层新建零散公共 `.py` 工具模块，严禁跨模型目录东引西引（宁可各模型目录内保留少量重复，也要作为一个独立整体维护）。
 
-- `read_source(configs, name, role, match_sequence=...)`：读
-  `work_dirs/<name>/obj_config.json`，**校验** `in_category / out_category /
-  img_size / std_method / std_params`（可选 `total_seq`）与当前配置一致；
-  要求 `model/` 下**恰好一个** `epoch*.ckpt`；对 config 和 ckpt 做 sha256 签名。
-- `verify_source(...)`：加载完成前后校验签名，防止加载中途来源被改。
-- `FrozenStage(ModelLoader)`：冻结的骨干包装，forward 直通。
+每个模型目录内按职责清晰分工：
 
-与 `test2/` 原型（`Model_Loader.py` + `_BACKBONE_BUILDERS` 注册表）的关系与
-选型见 `migration/advanced.md`。
-
-## ensemble.py — 集成评估工具
-
-`latitude_weights` / `ensemble_crps`（按纬度加权的经验 CRPS）/
-`rollout_ensemble`（逐 member 滚动采样），服务于概率预测模型的独立评估。
-
-## diffusers_compat.py
-
-`RMSNorm` 等新版本 diffusers 特性的兼容层，供 LaDCast / TianXingS2S 的
-`upstream/` 代码使用，避免直接依赖新版 diffusers。
-
-## 目录结构约定
-
-```
+```text
 models/<ModelName>/
 ├── __init__.py        # 导出 Model 和 <X>_Config（分段式导出 resolve_model）
-├── Model.py           # System 子类（或 Stage1/ Stage2/ 分目录）
+├── Model.py           # 高度定制的 System 子类（框架对接、训练/验证/推理/优化器）
+├── <name>_model.py    # 纯网络结构定义（主打 nn.Module 层与前向计算，禁止 import origin/）
 ├── config.py          # Config 类（三种形态见 instrument.md）
-├── <name>_model.py    # 网络实现，必须自包含（禁止 import origin/）
-└── layer_p.json       # 可选（多卡层分配策略表；分段模型放在具体 Stage 目录）
+├── utils.py           # 可选：该模型自包含的全部工具函数/兼容补丁/冻结来源加载器（不要硬塞进 Model.py 或 <name>_model.py）
+├── loss.py            # 可选：自定义损失函数
+└── layer_p.json       # 可选：多卡层分配策略表（分段模型放在具体 Stage*/ 目录）
 ```
 
 - `models/tests/test_migration_contracts.py`：迁移契约测试（改 System 或迁移
@@ -64,8 +45,8 @@ models/<ModelName>/
 ```bash
 # System 基类提供的接口
 grep -n "def \|class " models/Model_system.py | head -50
-# 哪些模型用了 stage_sources
-grep -rl "stage_sources import" models/
+# 确认 models/ 顶层干净（只有 Model_system.py 与模型目录）
+ls -la models/
 # 迁移契约测试
 python -m pytest models/tests/ -q
 ```

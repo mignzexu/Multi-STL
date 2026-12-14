@@ -2,10 +2,9 @@
 
 import torch
 
-from models.ensemble import latitude_weights
+from .utils import FrozenStage, latitude_weights, read_source, verify_source
 
 from ..Model_system import System
-from ..stage_sources import FrozenStage, read_source, verify_source
 from .config import stage_name
 from .LaDCast_model import LatentEDM, SphericalCodec
 

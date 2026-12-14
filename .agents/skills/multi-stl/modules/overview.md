@@ -8,7 +8,7 @@
 |---|---|---|---|
 | `main.py` | 唯一 CLI 入口：参数解析、GPU 环境时序、train/test 流程分发 | `create_args` / `train()` / `test()` | `main.md` |
 | `Instrument/` | 工厂层：按名称动态导入模型/数据集，注入配置 | `models.py`（26 个模型键）、`datasets.py`、`standardizer.py` | `instrument.md` |
-| `models/` | 模型仓库 + `Model_system.py`（System 基类 + `LayerParallel` 多卡层分配） | `Model_system.py`、`stage_sources.py`、`*/Model.py`、`*/layer_p.json` | `models.md`、`layer_parallel.md` |
+| `models/` | 模型仓库 + `Model_system.py`（System 基类 + `LayerParallel` 多卡层分配）；顶层不放杂散工具文件 | `Model_system.py`、`*/Model.py`、`*/utils.py`、`*/layer_p.json` | `models.md`、`layer_parallel.md` |
 | `dataset/` | 数据集加载与预处理、数据配置 JSON | `SDweather/`、`WeatherBench/`、`configs/*.json`、`data.txt` | `dataset.md` |
 | `train_test/` | 训练/测试引擎：封装 Lightning Trainer、DataLoader、Checkpoint | `trainer.py`、`tester.py` | `train_test.md` |
 | `utils/` | 工具库：配置合并、指标记录、标准化、GPU 占卡器 | `cfg_up.py`、`metrics_v2.py`、`std_method.py`、`log.py`、`cfg.py` | `utils.md` |

@@ -5,10 +5,9 @@ from functools import partial
 import torch
 from torch.optim.swa_utils import AveragedModel, get_ema_multi_avg_fn
 
-from models.ensemble import rollout_ensemble
+from .utils import FrozenStage, read_source, rollout_ensemble, verify_source
 
 from ..Model_system import System
-from ..stage_sources import FrozenStage, read_source, verify_source
 from .config import ALIASES, stage_name
 from .SSLDM_ISI_model import IntensityCodec, LatentForecast
 

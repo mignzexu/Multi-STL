@@ -5,7 +5,7 @@ from argparse import Namespace
 import torch
 
 from ..Model_system import System
-from ..stage_sources import FrozenStage, read_source, verify_source
+from .utils import FrozenStage, read_source, verify_source
 from .config import stage_name
 from .schema import FIELD_NAMES, LATENT_NAMES, PUBLISHED_FIELDS
 from .TianXing_model import CodecBank, DailyDiffusion

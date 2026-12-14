@@ -2,7 +2,7 @@
 
 import torch
 
-from models.ensemble import rollout_ensemble
+from .utils import rollout_ensemble
 
 from ..Model_system import System
 from .WIND_model import VideoPrior

@@ -37,15 +37,12 @@ Multi-STL/
 ├── main.py                      # 统一 CLI 入口，解析参数并调度 train / test
 ├── visualization.py             # 测试预测结果可视化工具（单图 / 对比图 / GIF）
 │
-├── models/                      # 模型仓库（33 个注册键，全部继承 System 基类）
-│   ├── Model_system.py          # ★ 基类 System（LightningModule）+ 多卡层分配类 LayerParallel
-│   ├── stage_sources.py         # 多阶段冻结来源加载与 SHA-256 摘要校验
-│   ├── ensemble.py              # 集合预测滚动与纬度加权经验 CRPS 评估
-│   ├── diffusers_compat.py      # diffusers 兼容层
+├── models/                      # 模型仓库（33 个注册键，各模型目录完全自包含）
+│   ├── Model_system.py          # ★ 公共基类 System（LightningModule）+ 多卡层分配类 LayerParallel
 │   ├── MIGRATION_GUIDE.md       # 模型迁移规范与模板
 │   ├── tests/                   # 迁移契约与回归单元测试
 │   ├── SimVP_gSTA/              # 默认模型（含 layer_p.json 多卡分层试点示例）
-│   ├── FlowCast/ / CasCast/ ... # 扩散模型、流匹配与多阶段前沿气象模型
+│   ├── FlowCast/ / CasCast/ ... # 扩散模型、流匹配与多阶段前沿气象模型（各目录自带 utils.py）
 │   └── test2/                   # 多阶段冻结复用参考原型与详细文档
 │
 ├── dataset/                     # 数据集加载、配置与可视化画笔
@@ -366,8 +363,8 @@ main.py
   - `ModelLoader` 从来源工程 `obj_config.json` 重建纯网络，严格加载唯一 `epoch*.ckpt` 并锁定冻结与 `eval()`；
   - 通过 `external_state_prefixes` 隔离 checkpoint 归属（保存时剔除冻结来源权重，恢复时自动从来源工程补齐）；
   - 来源工程名通过 `models/test2/Configs/Model_default.json` 与 `--prework manual|default` 确认。
-- **生产共享加载器 `models/stage_sources.py`**：
-  - 供 `FlowCast`、`CasCast`、`DuoCast`、`DiffCast`、`DiffWind`、`SSLDM_ISI`、`WeatherRF`、`ArchesWeatherGen`、`LaDCast`、`TianXingS2S` 复用，在加载前后对来源 `obj_config.json` 和唯一 `epoch*.ckpt` 做变量/网格/标准化一致性校验与 SHA-256 摘要校验。
+- **各前沿多阶段模型的自包含来源加载**：
+  - `FlowCast`、`CasCast`、`DuoCast`、`DiffCast`、`DiffWind`、`SSLDM_ISI`、`WeatherRF`、`ArchesWeatherGen`、`LaDCast`、`TianXingS2S` 等均在各自模型目录内的 `utils.py`（或阶段子目录）中独立实现来源校验、SHA-256 摘要核验与冻结加载，保持每个模型目录完整独立。
 
 ```bash
 # Test2 两阶段示例

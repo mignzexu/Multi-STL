@@ -25,9 +25,10 @@ PyTorch Lightning **单进程**驱动（已移除 DDP/FSDP/DeepSpeed），通过
    `CUDA_VISIBLE_DEVICES`（在 `import torch` **之前**设置）→ `-lp` / `--layer_parallel`
    选择模型目录 `layer_p.json` 中的策略编号（默认 `"0"` 单卡，`"1"`+ 多卡分层，详见 `modules/layer_parallel.md`）。
    ⚠️ 单卡/CPU 环境下若传 `-lp 1+` 会触发 `input()` 阻塞等待回车/`n`，AI 会话在单卡下务必保持默认 `-lp 0`。
-7. **迁移模型是白名单操作**：只允许改动 `models/<模型名>/` 目录和
-   `Instrument/models.py` 的注册分支，其余文件一律不动（详见 `migration/`）。
-   若"不改框架跑不通"，先检查契约适配或用子类覆盖 hooks，仍不行则停下询问用户。
+7. **模型完全自包含与迁移白名单（硬规矩）**：
+   - 每个 `models/<模型名>/` 必须是高度定制的独立整体；**除继承 `models/Model_system.py` 基类外，严禁在 `models/` 顶层新建公共 `.py` 工具文件，严禁跨模型目录东引西引**（宁可在各自模型目录内保留少量重复代码，也绝不跨模型耦合）。
+   - **目录内各文件职责严格分离**：`Model.py` 专做 `System` 框架定制，`<name>_model.py` 专写纯 `nn.Module` 网络结构，`config.py` 放超参配置，所需工具函数/兼容补丁/冻结加载器统一新建各自目录内的 **`utils.py`**（不要硬塞进 `Model.py` 或 `<name>_model.py`）。
+   - 迁移只允许改动 `models/<模型名>/` 和 `Instrument/models.py` 的注册分支，其余框架文件一律不动（详见 `migration/`）。
 
 ## 四部分导航（按任务进入，各部分内部再渐进披露）
 

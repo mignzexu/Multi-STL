@@ -6,7 +6,7 @@ import torch
 from diffusers import EDMDPMSolverMultistepScheduler
 from torch import nn
 
-from models.ensemble import latitude_weights, rollout_ensemble
+from .utils import latitude_weights, rollout_ensemble
 
 from .upstream.DCAE import AutoencoderDC
 from .upstream.LaDCast_3D_model import LaDCastTransformer3DModel

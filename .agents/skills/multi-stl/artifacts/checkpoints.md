@@ -29,7 +29,7 @@ work_dirs/<ex>/model/
 
 ## 多段训练的额外约束
 
-`stage_sources.read_source` 要求来源工程 `model/` 下**恰好一个** `epoch*.ckpt`
+各多段模型目录内 `utils.py` 中的 `read_source` 要求来源工程 `model/` 下**恰好一个** `epoch*.ckpt`
 （0 个或多个直接报错）。所以：**不要往作为骨干来源的工程里塞多余 ckpt**。
 
 ## 常用操作

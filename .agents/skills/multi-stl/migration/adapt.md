@@ -56,7 +56,7 @@ self.test_seq / self.batch_size`
 自定义损失：`__init__` 里 `super().__init__(configs)` 之后覆盖
 `self.criterion = MyLoss()`。复杂损失（带中间输出）参考 STPANet 的 loss_bridge。
 
-## 六条禁止事项
+## 七条禁止事项
 
 1. 训练/验证中 `self.log(..., sync_dist=True)` —— 框架固定单进程，统一由基类统计
 2. 手动实现 epoch 级统计（on_*_epoch_end 里算均值/清列表）—— 基类已做
@@ -64,6 +64,7 @@ self.test_seq / self.batch_size`
 4. 在模型 `forward()` 里手写 `.to("cuda:1")` 硬分卡 —— 统一用模型目录 `layer_p.json` + `LayerParallel`（见 `../modules/layer_parallel.md`）
 5. 训练/验证中调 `self.forward()` —— 用 `self.model()`
 6. import `origin/` —— gitignore 的外部参考，不可依赖
+7. **在 `models/` 顶层建公共工具 `.py` 或跨模型目录东引西引，或把工具函数硬塞进 `Model.py` / `<name>_model.py`** —— 所需工具一律放到当前模型目录自己的 `utils.py` 中，保证每个模型都是独立整体
 
 可选覆盖 hooks（如 `on_train_epoch_start`）必须先 `super()`。
 

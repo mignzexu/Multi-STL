@@ -10,7 +10,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from models.ensemble import latitude_weights
+from .utils import latitude_weights
 
 
 class GridConv(nn.Module):

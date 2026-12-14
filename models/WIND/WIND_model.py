@@ -6,7 +6,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from models.ensemble import latitude_weights
+from .utils import latitude_weights
 from ..CasCast.CasCast_model import DiffusionTime, FeedForward
 
 

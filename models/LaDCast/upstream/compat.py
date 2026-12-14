@@ -13,7 +13,7 @@ except ImportError:
     class EncoderOutput(BaseOutput):
         latent: torch.Tensor
 
-from ...diffusers_compat import RMSNorm
+from ..utils import RMSNorm
 
 try:
     from diffusers.models.normalization import get_normalization

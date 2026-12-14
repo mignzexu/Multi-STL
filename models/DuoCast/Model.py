@@ -4,10 +4,9 @@ from argparse import Namespace
 
 import torch
 
-from models.ensemble import rollout_ensemble
+from .utils import load_frozen_stage, read_source, rollout_ensemble, verify_source
 
 from ..Model_system import System
-from ..stage_sources import load_frozen_stage, read_source, verify_source
 from .config import stage_name
 from .DuoCast_model import MicroDynamic, PrecipFlow
 

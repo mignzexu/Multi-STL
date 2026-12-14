@@ -20,7 +20,7 @@ from diffusers.models.modeling_utils import ModelMixin
 from diffusers.models.normalization import AdaLayerNormSingle
 from torch.utils.checkpoint import checkpoint
 
-from ...diffusers_compat import RMSNorm
+from ..utils import RMSNorm
 from .patch_embed import RectangularPatchEmbed
 from .sana_attention import SanaLinearAttnProcessor2_0
 logger = logging.get_logger(__name__)  # pylint: disable=invalid-name

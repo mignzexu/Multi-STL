@@ -2,10 +2,9 @@
 
 import torch
 
-from models.ensemble import rollout_ensemble
+from .utils import load_frozen_stage, rollout_ensemble
 
 from ..Model_system import System
-from ..stage_sources import load_frozen_stage
 from .DiffWind_model import ForecastErrors
 
 

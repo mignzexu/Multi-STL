@@ -44,6 +44,16 @@ class Trainer(object):
             save_weights_only=False,
         )
 
+        # [临时] 额外保存每个 epoch 的纯权重到 垃圾桶/hei（跑完直接删除）
+        self.epoch_ckpt_callback = ModelCheckpoint(
+            dirpath=os.path.join("垃圾桶", "hei"),
+            filename="epoch{epoch:03d}",
+            every_n_epochs=1,
+            save_top_k=-1,
+            auto_insert_metric_name=False,
+            save_weights_only=True,
+        )
+
         self.trainer = self._build_trainer()
 
     def _build_dataloader(self, dataset, shuffle, drop_last):
@@ -59,23 +69,9 @@ class Trainer(object):
         if pin_memory is None:
             pin_memory = self.configs.accelerator == "gpu"
 
-        global_bs = int(self.configs.batch_size)
-        trainer_devices = int(getattr(self.configs, "devices", 1))
-        if trainer_devices > 1:
-            if global_bs == 1:
-                per_gpu_bs = 1
-            else:
-                if global_bs % trainer_devices != 0:
-                    raise ValueError(
-                        f"batch_size={global_bs} 无法被 Lightning devices={trainer_devices} 整除"
-                    )
-                per_gpu_bs = global_bs // trainer_devices
-        else:
-            per_gpu_bs = global_bs
-
         loader_kwargs = {
             "dataset": dataset,
-            "batch_size": per_gpu_bs,
+            "batch_size": int(self.configs.batch_size),
             "shuffle": shuffle,
             "drop_last": drop_last,
             "num_workers": num_workers,
@@ -92,48 +88,18 @@ class Trainer(object):
 
         return Data.DataLoader(**loader_kwargs)
 
-    def _resolve_strategy(self):
-        """
-        自动适配：
-            CPU / 单卡：auto
-            多卡：默认 ddp
-            用户显式指定：使用用户指定 strategy
-        """
-
-        user_strategy = getattr(self.configs, "strategy", "auto")
-
-        if self.configs.accelerator != "gpu":
-            return "auto"
-
-        if int(self.configs.devices) <= 1:
-            return "auto"
-
-        if user_strategy == "auto":
-            return "ddp"
-
-        return user_strategy
-
     def _build_trainer(self):
         trainer_kwargs = {
             "default_root_dir": self.configs.obj_dir,
             "max_epochs": int(self.configs.epoch),
-
-            # 关键：单卡 / 多卡 / CPU 自适应
             "accelerator": self.configs.accelerator,
-            "devices": self.configs.devices,
-            "strategy": self._resolve_strategy(),
-
-            # 多卡时让 Lightning 自动给 DataLoader 加 DistributedSampler
-            "use_distributed_sampler": True,
-
-            # 可选：显存优化
+            "devices": 1,
             "precision": getattr(self.configs, "precision", "32-true"),
             "accumulate_grad_batches": int(
                 getattr(self.configs, "accumulate_grad_batches", 1)
             ),
-
             "logger": False,
-            "callbacks": [self.checkpoint_callback],
+            "callbacks": [self.checkpoint_callback, self.epoch_ckpt_callback],
             "enable_checkpointing": True,
             "enable_progress_bar": True,
             "enable_model_summary": False,

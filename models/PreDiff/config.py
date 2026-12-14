@@ -48,6 +48,8 @@ class PreDiff_Config:
             "prediff_original_elbo_weight": 0.0,
             "prediff_inference_timesteps": 20,
             "prediff_metric_sampling_steps": 8,
+            "prediff_members": 4,
+            "prediff_validation_members": 2,
             "optimizer": "adamw",
             "learning_rate": 1e-4,
             "weight_decay": 1e-5,
@@ -58,7 +60,7 @@ class PreDiff_Config:
         self._apply_config_source(config_source)
 
     def _apply_config_source(self, config_source):
-        if config_source is None:
+        if config_source in (None, "default"):
             return
         if isinstance(config_source, dict):
             self.model_config.update(config_source)

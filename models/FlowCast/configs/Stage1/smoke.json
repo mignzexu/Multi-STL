@@ -1,0 +1,9 @@
+{
+    "flowcast_vae_widths": [8, 16, 16, 16],
+    "flowcast_vae_layers": 1,
+    "flowcast_vae_groups": 4,
+    "flowcast_codec_batch": 4,
+    "flowcast_disc_warmup_epochs": 0,
+    "limit_train_batches": 2,
+    "limit_val_batches": 1
+}

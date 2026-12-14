@@ -143,11 +143,110 @@ class Model_Instrument:
 
             self.model = Model
 
+        elif self.model_name == "cef":
+            from models.CEF import Model, CEF_Config
+
+            if self.mode == "train":
+                model_config = CEF_Config(getattr(self.configs, "model_config", None)).model_config
+                self.configs = config_update(self.configs, model_config)
+
+            self.model = Model
+
+        elif self.model_name == "diffcast":
+            from models.DiffCast import Model, DiffCast_Config
+
+            if self.mode == "train":
+                model_config = DiffCast_Config(getattr(self.configs, "model_config", None)).model_config
+                self.configs = config_update(self.configs, model_config)
+
+            self.model = Model
+
+        elif self.model_name == "cascast":
+            from models.CasCast import CasCast_Config, resolve_model
+
+            if self.mode == "train":
+                model_config = CasCast_Config(getattr(self.configs, "model_config", None), self.configs.train_stage).model_config
+                self.configs = config_update(self.configs, model_config)
+
+            self.model = resolve_model(self.configs)
+
+        elif self.model_name == "duocast":
+            from models.DuoCast import DuoCast_Config, resolve_model
+
+            if self.mode == "train":
+                model_config = DuoCast_Config(getattr(self.configs, "model_config", None), self.configs.train_stage).model_config
+                self.configs = config_update(self.configs, model_config)
+
+            self.model = resolve_model(self.configs)
+
+        elif self.model_name in {"ssldm_isi", "sisldm_isi"}:
+            from models.SSLDM_ISI import SSLDM_ISI_Config, resolve_model
+
+            if self.mode == "train":
+                model_config = SSLDM_ISI_Config(getattr(self.configs, "model_config", None), self.configs.train_stage).model_config
+                self.configs = config_update(self.configs, model_config)
+
+            self.model = resolve_model(self.configs)
+
+        elif self.model_name in {"weather_rf", "weather-rf"}:
+            from models.WeatherRF import WeatherRF_Config, resolve_model
+
+            if self.mode == "train":
+                model_config = WeatherRF_Config(getattr(self.configs, "model_config", None), self.configs.train_stage).model_config
+                self.configs = config_update(self.configs, model_config)
+
+            self.model = resolve_model(self.configs)
+
+        elif self.model_name == "archesweathergen":
+            from models.ArchesWeatherGen import Arches_Config, resolve_model
+
+            if self.mode == "train":
+                model_config = Arches_Config(getattr(self.configs, "model_config", None), self.configs.train_stage).model_config
+                self.configs = config_update(self.configs, model_config)
+
+            self.model = resolve_model(self.configs)
+
+        elif self.model_name == "ladcast":
+            from models.LaDCast import LaDCast_Config, resolve_model
+
+            if self.mode == "train":
+                model_config = LaDCast_Config(getattr(self.configs, "model_config", None), self.configs.train_stage).model_config
+                self.configs = config_update(self.configs, model_config)
+
+            self.model = resolve_model(self.configs)
+
+        elif self.model_name == "wind":
+            from models.WIND import Model, WIND_Config
+
+            if self.mode == "train":
+                model_config = WIND_Config(getattr(self.configs, "model_config", None)).model_config
+                self.configs = config_update(self.configs, model_config)
+
+            self.model = Model
+
+        elif self.model_name == "diffwind":
+            from models.DiffWind import Model, DiffWind_Config
+
+            if self.mode == "train":
+                model_config = DiffWind_Config(getattr(self.configs, "model_config", None)).model_config
+                self.configs = config_update(self.configs, model_config)
+
+            self.model = Model
+
+        elif self.model_name == "tianxing_s2s":
+            from models.TianXingS2S import TianXing_Config, resolve_model
+
+            if self.mode == "train":
+                model_config = TianXing_Config(getattr(self.configs, "model_config", None), self.configs.train_stage).model_config
+                self.configs = config_update(self.configs, model_config)
+
+            self.model = resolve_model(self.configs)
+
         elif self.model_name == "prediff":
             from models.PreDiff import Model, PreDiff_Config
 
-            if self.mode == 'train' :
-                model_config = PreDiff_Config().model_config
+            if self.mode == "train":
+                model_config = PreDiff_Config(getattr(self.configs, "model_config", None)).model_config
                 self.configs = config_update(self.configs, model_config)
 
             self.model = Model
@@ -204,6 +303,16 @@ class Model_Instrument:
             if self.mode == 'train' :
                 config_name = self.configs.model_config
                 model_config = Test2_Config(config_name, self.configs.train_stage).model_config
+                self.configs = config_update(self.configs, model_config)
+
+            self.model = resolve_model(self.configs)
+
+        elif self.model_name == "flowcast":
+            from models.FlowCast import FlowCast_Config, resolve_model
+
+            if self.mode == "train":
+                config_name = getattr(self.configs, "model_config", None)
+                model_config = FlowCast_Config(config_name, self.configs.train_stage).model_config
                 self.configs = config_update(self.configs, model_config)
 
             self.model = resolve_model(self.configs)

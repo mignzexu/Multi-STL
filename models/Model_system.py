@@ -1,57 +1,121 @@
 """
-System.py 使用说明
-==================
-
-这个版本用于 Lightning 单卡、DDP、FSDP 多卡训练，核心目标是：
-
-1. 保留你自己的 Recorder 统计体系
-   - 不依赖 Lightning 的 self.log(sync_dist=True) 来做最终统计。
-   - train_loss / val_loss 由 System 自己在 epoch 结束时统计。
-
-2. 避免 NCCL collective 顺序错乱
-   - 不使用 all_gather_object 收集 Python list。
-   - 不在 training_step / validation_step 中使用 self.log(..., sync_dist=True)。
-   - 统一使用 all_reduce(sum/count) 计算所有 rank 的全局平均 loss。
-
-3. 多卡统计逻辑
-   - 每个 rank 本地累计 loss_sum 和 loss_count。
-   - epoch 结束时，所有 rank 按相同顺序执行：
-       all_reduce(loss_sum)
-       all_reduce(loss_count)
-   - 得到全局平均 loss。
-
-4. Recorder / print / save_process
-   - 只在 global rank 0 上执行。
-   - 避免多卡重复写文件、重复打印。
-
-5. validation 指标
-   - val_loss 是所有 rank 的全局平均。
-   - Recorder.within_the_epoch 默认只使用 rank0 的 output/label 子集。
-   - 如果要让 Recorder 的 MAE/MSE/RMSE 也严格覆盖所有 rank，
-     建议后续把 Recorder 改成 sum/count 统计，再 all_reduce 指标；
-     不建议 gather 全部 output/label，大 tensor all_gather 容易慢或死锁。
-
-6. Model.py 需要配合修改：
-   - training_step 不要 self.log(sync_dist=True)
-   - validation_step 不要 self.log(sync_dist=True)
-   - training_step 返回：
-       {"loss": loss, "train_loss": loss.detach(), "batch_size": batch_x.shape[0]}
-   - validation_step 返回：
-       {"val_loss": loss.detach(), "batch_size": batch_x.shape[0], "output": ..., "label": ...}
+Model_system.py: 单进程训练基类 System 与多卡层分配类 LayerParallel。
+- training_step 返回: {"loss": loss, "train_loss": loss.detach(), "batch_size": batch_x.shape[0]}
+- validation_step 返回: {"val_loss": loss.detach(), "batch_size": batch_x.shape[0], "output": ..., "label": ...}
 """
 
 import os
 import json
 import math
+import inspect
+from pathlib import Path
+from collections.abc import Mapping
 import numpy as np
 
 import torch
 import torch.nn as nn
-import torch.distributed as dist
 import lightning as l
 
 from utils import Recorder
 from Instrument.standardizer import Load_Standardizer
+
+
+class LayerParallel:
+    """按模型目录 layer_p.json 的策略编号，将子层分配到指定物理 GPU 组合。"""
+
+    def __init__(self, system):
+        self.system = system
+        self.configs = system.configs
+        self.handles = []
+
+    @staticmethod
+    def _move(obj, device):
+        if isinstance(obj, torch.Tensor):
+            return obj if obj.device == device else obj.to(device, non_blocking=True)
+        if isinstance(obj, tuple):
+            return tuple(LayerParallel._move(x, device) for x in obj)
+        if isinstance(obj, list):
+            return [LayerParallel._move(x, device) for x in obj]
+        if isinstance(obj, dict):
+            return {k: LayerParallel._move(v, device) for k, v in obj.items()}
+        return obj
+
+    def _confirm_single_device(self, strategy_id):
+        if getattr(self.configs, "accelerator", "cpu") == "gpu" and int(getattr(self.configs, "gpu_count", 0)) >= 2:
+            return strategy_id
+        prompt = f"[LayerParallel] 当前为单卡/CPU，但指定了多卡策略 -lp {strategy_id}。按回车忽略继续，输入 n 停止报错："
+        while True:
+            ans = input(prompt)
+            if ans == "":
+                self.configs.layer_parallel = "0"
+                return "0"
+            if ans == "n":
+                raise ValueError(f"已取消：单卡/CPU 无法执行多卡策略 -lp {strategy_id}")
+            prompt = "输入无效，请按回车继续或输入 n 停止报错："
+
+    def _parse_gpus(self):
+        raw = getattr(self.configs, "gpus", None)
+        if raw == "all":
+            return [str(i) for i in range(int(self.configs.gpu_count))]
+        return [g.strip() for g in str(raw).replace("，", ",").split(",") if g.strip()]
+
+    def _resolve_targets(self, root, path):
+        if "[" in path and path.endswith("]"):
+            base, rng = path[:-1].split("[", 1)
+            container = root.get_submodule(base)
+            start, stop = (int(x) if x else None for x in rng.split(":"))
+            return [container[i] for i in range(len(container))[slice(start, stop)]]
+        return [root.get_submodule(path)]
+
+    def apply(self):
+        for h in self.handles:
+            h.remove()
+        self.handles.clear()
+
+        strategy_id = str(getattr(self.configs, "layer_parallel", "0")).strip() or "0"
+        if strategy_id != "0":
+            strategy_id = self._confirm_single_device(strategy_id)
+
+        model = self.system.model
+        if strategy_id == "0":
+            model._managed_by_layer_parallel = False
+            model.to(self.system.device)
+            return
+
+        cfg_path = Path(inspect.getfile(type(self.system))).resolve().parent / "layer_p.json"
+        with cfg_path.open("r", encoding="utf-8") as f:
+            strategy = json.load(f)[strategy_id]
+
+        if strategy.get("mode") == "single":
+            model._managed_by_layer_parallel = False
+            model.to(self.system.device)
+            return
+
+        gpus = self._parse_gpus()
+        slot_dev = {i + 1: torch.device(f"cuda:{i}") for i in range(len(gpus))}
+
+        default_slot = int(strategy.get("default_slot", 1))
+        model.to(slot_dev[default_slot])
+
+        for rule in strategy["rules"]:
+            dev = slot_dev[int(rule["slot"])]
+            for sub in self._resolve_targets(model, rule["module"]):
+                sub.to(dev)
+                self.handles.append(
+                    sub.register_forward_pre_hook(
+                        lambda _m, args, kwargs, d=dev: (self._move(args, d), self._move(kwargs, d)),
+                        with_kwargs=True,
+                    )
+                )
+
+        main_dev = slot_dev[1]
+        self.handles.append(
+            model.register_forward_hook(lambda _m, _a, out: self._move(out, main_dev))
+        )
+        model._managed_by_layer_parallel = True
+
+        mapping = ", ".join(f"分配编号{s}->物理卡{gpus[s - 1]}({d})" for s, d in slot_dev.items())
+        print(f"[LayerParallel] 策略 {strategy_id} ({cfg_path.name}): {mapping}", flush=True)
 
 
 def resolve_manual_parallel_devices(configs, main_device, required_gpus=2):
@@ -61,16 +125,12 @@ def resolve_manual_parallel_devices(configs, main_device, required_gpus=2):
     if main_device.type != "cuda":
         return devices
 
-    if isinstance(configs, dict):
-        visible_gpus = int(configs.get("gpu_count", torch.cuda.device_count()))
-        trainer_devices = int(configs.get("devices", 1))
-    else:
-        visible_gpus = int(getattr(configs, "gpu_count", torch.cuda.device_count()))
-        trainer_devices = int(getattr(configs, "devices", 1))
-
-    is_distributed_child = "LOCAL_RANK" in os.environ or "RANK" in os.environ
-
-    if visible_gpus < required_gpus or trainer_devices > 1 or is_distributed_child:
+    visible_gpus = int(
+        configs.get("gpu_count", torch.cuda.device_count())
+        if isinstance(configs, dict)
+        else getattr(configs, "gpu_count", torch.cuda.device_count())
+    )
+    if visible_gpus < required_gpus:
         return devices
 
     return tuple(torch.device(f"cuda:{idx}") for idx in range(required_gpus))
@@ -82,26 +142,22 @@ def distribute_model_layers(inner_model, configs, main_device):
 
     main_device = torch.device(main_device)
 
-    if isinstance(configs, dict):
-        visible_gpus = int(configs.get("gpu_count", 0))
-        trainer_devices = int(configs.get("devices", 1))
-    else:
-        visible_gpus = int(getattr(configs, "gpu_count", 0))
-        trainer_devices = int(getattr(configs, "devices", 1))
-
-    is_ddp = "LOCAL_RANK" in os.environ or "RANK" in os.environ
-
-    if visible_gpus < 2 or trainer_devices > 1 or is_ddp:
-        devices = (main_device, main_device)
-    else:
-        devices = resolve_manual_parallel_devices(configs, main_device)
-
-    current_devices = getattr(inner_model, '_layer_devices', None)
-    if current_devices == devices:
+    lp = configs.get("layer_parallel") if isinstance(configs, dict) else getattr(configs, "layer_parallel", None)
+    if getattr(inner_model, "_managed_by_layer_parallel", False) or str(lp) == "0":
+        inner_model._layer_devices = (main_device, main_device)
         return
 
-    layer_groups = inner_model._get_layer_groups(devices)
-    for module, device in layer_groups:
+    visible_gpus = int(
+        configs.get("gpu_count", 0)
+        if isinstance(configs, dict)
+        else getattr(configs, "gpu_count", 0)
+    )
+    devices = (main_device, main_device) if visible_gpus < 2 else resolve_manual_parallel_devices(configs, main_device)
+
+    if getattr(inner_model, '_layer_devices', None) == devices:
+        return
+
+    for module, device in inner_model._get_layer_groups(devices):
         module.to(device)
     inner_model._layer_devices = devices
 
@@ -144,97 +200,40 @@ class System(l.LightningModule):
         self.save_list = []
         self.label_list = []
         self.data_idx = []
-        self.rank_offset = 0
         self.save_interval = getattr(self.configs, "save_interval", 1)
+        self.layer_parallel = LayerParallel(self)
+
+    def on_fit_start(self):
+        self.layer_parallel.apply()
+
+    def on_test_start(self):
+        self.layer_parallel.apply()
 
     # =========================
-    # distributed helpers
+    # stats helpers（保留 3 个单进程兼容桩供 FlowCast 等模型调用）
     # =========================
 
     def _dist_is_ready(self):
-        return dist.is_available() and dist.is_initialized()
+        return False
 
     def _is_global_zero(self):
-        if hasattr(self, "trainer") and self.trainer is not None:
-            return self.trainer.is_global_zero
-
-        if self._dist_is_ready():
-            return dist.get_rank() == 0
-
         return True
+
+    def _all_reduce_sum(self, tensor):
+        return tensor
 
     def _new_scalar(self, value=0.0):
         return torch.tensor(float(value), device=self.device, dtype=torch.float32)
 
-    def _all_reduce_sum(self, tensor):
-        """
-        所有 rank 对 tensor 求和。
-
-        注意：
-            这是 collective 操作。
-            所有 rank 必须以相同顺序调用。
-        """
-        if self._dist_is_ready():
-            dist.all_reduce(tensor, op=dist.ReduceOp.SUM)
-        return tensor
-
     def _reset_train_stats(self):
         self.train_loss_sum = self._new_scalar(0.0)
         self.train_loss_count = self._new_scalar(0.0)
-
-    def _reduce_recorder_accumulators(self):
-        """
-        跨所有 rank 汇总 Recorder 的 sum/count 累加器。
-
-        所有 rank 必须同步调用此方法。
-        调用后 recorder 的 scalar_sums / scalar_counts / cvm_counts
-        在所有 rank 上变为全局汇总后的值。
-        """
-        if not self._dist_is_ready():
-            return
-
-        rec = self.recoder
-        device = self.device
-
-        flat_values = []
-        for key in ("mae", "mse", "rmse"):
-            for val in rec.scalar_sums[key]:
-                flat_values.append(float(val))
-            for val in rec.scalar_counts[key]:
-                flat_values.append(float(val))
-        for cat_counts in rec.cvm_counts:
-            for thr_counts in cat_counts:
-                for key in ("tp", "fp", "fn", "tn"):
-                    flat_values.append(float(thr_counts[key]))
-
-        tensor = torch.tensor(flat_values, device=device, dtype=torch.float32)
-        dist.all_reduce(tensor, op=dist.ReduceOp.SUM)
-
-        idx = 0
-        for key in ("mae", "mse", "rmse"):
-            for i in range(len(rec.scalar_sums[key])):
-                rec.scalar_sums[key][i] = float(tensor[idx].item())
-                idx += 1
-            for i in range(len(rec.scalar_counts[key])):
-                rec.scalar_counts[key][i] = int(tensor[idx].item())
-                idx += 1
-        for cat_counts in rec.cvm_counts:
-            for thr_counts in cat_counts:
-                for key in ("tp", "fp", "fn", "tn"):
-                    thr_counts[key] = int(tensor[idx].item())
-                    idx += 1
 
     def _reset_valid_stats(self):
         self.valid_loss_sum = self._new_scalar(0.0)
         self.valid_loss_count = self._new_scalar(0.0)
 
     def _update_loss_stats(self, loss_sum_attr, loss_count_attr, loss, batch_size):
-        """
-        本 rank 内部累计 loss sum / count。
-
-        loss 一般是当前 batch 的平均 loss。
-        因此这里使用 loss * batch_size 累加，epoch end 再除以总样本数。
-        """
         if loss is None:
             return
 
@@ -254,26 +253,59 @@ class System(l.LightningModule):
         current_count += float(batch_size)
 
     def _global_average(self, local_sum, local_count):
-        """
-        使用 all_reduce 计算所有 rank 的全局平均值。
-
-        返回:
-            avg tensor，所有 rank 上值相同。
-        """
-        global_sum = self._all_reduce_sum(local_sum.clone())
-        global_count = self._all_reduce_sum(local_count.clone())
-
-        return global_sum / global_count.clamp_min(1.0)
+        return local_sum / local_count.clamp_min(1.0)
 
     # =========================
     # subclass interfaces
     # =========================
+
+    @staticmethod
+    def unpack_batch(batch):
+        """Return [B,T,C,H,W] history and target tensors plus optional metadata."""
+        if not isinstance(batch, (tuple, list)) or len(batch) not in (2, 3):
+            raise ValueError("Expected (history, target) or (history, target, metadata)")
+        history, target = batch[:2]
+        metadata = batch[2] if len(batch) == 3 else {}
+        for name, field in (("history", history), ("target", target)):
+            if not isinstance(field, torch.Tensor) or field.ndim != 5:
+                raise ValueError(f"{name} must be a [B,T,C,H,W] tensor")
+        if history.shape[0] != target.shape[0]:
+            raise ValueError("History and target must have the same batch size")
+        if not isinstance(metadata, Mapping):
+            raise ValueError("Batch metadata must be a mapping of model keyword arguments")
+        return history, target, metadata
 
     def get_model(self):
         raise NotImplementedError
 
     def configure_optimizers(self):
         raise NotImplementedError
+
+    def optimizer_steps(self):
+        steps = self.trainer.estimated_stepping_batches
+        if not math.isfinite(steps) or steps < 1:
+            raise ValueError("A finite training step budget is required for the published LR schedule")
+        return int(steps)
+
+    def step_lr(self, optimizer, *, warmup_steps, start_factor=0.0, min_factor=0.0,
+                constant=False, step_offset=0):
+        """Build an opt-in LR schedule measured in Lightning optimizer steps."""
+        total_steps = self.optimizer_steps()
+        warmup_steps = int(getattr(self.configs, "lr_warmup_steps", warmup_steps))
+        if warmup_steps < 0 or not (0 <= start_factor <= 1 and 0 <= min_factor <= 1):
+            raise ValueError("LR warmup steps must be nonnegative and LR factors must be in [0,1]")
+
+        def factor(step):
+            step += step_offset
+            if step < warmup_steps:
+                return start_factor + (1 - start_factor) * step / warmup_steps
+            if constant:
+                return 1.0
+            progress = min((step - warmup_steps) / max(1, total_steps - warmup_steps), 1.0)
+            return min_factor + 0.5 * (1 - min_factor) * (1 + math.cos(math.pi * progress))
+
+        scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, factor)
+        return {"scheduler": scheduler, "interval": "step", "frequency": 1}
 
     def current_lr(self):
         optimizer = getattr(self, "_last_configured_optimizer", None)
@@ -294,9 +326,7 @@ class System(l.LightningModule):
 
         self._reset_train_stats()
         self._reset_valid_stats()
-
-        if self._is_global_zero():
-            self.recoder.register_epoch(epoch)
+        self.recoder.register_epoch(epoch)
 
     def training_step(self, batch, batch_idx):
         raise NotImplemented
@@ -320,23 +350,17 @@ class System(l.LightningModule):
 
         avg_loss = float(avg_loss_tensor.detach().cpu())
 
-        # 这里不要 sync_dist=True。
-        # avg_loss_tensor 已经是 all_reduce 后的全局平均。
-        # 这里 log 是为了让 Lightning 进度条/内部结果系统知道这个值。
         self.log(
             "train_loss",
             avg_loss_tensor.detach(),
             on_step=False,
             on_epoch=True,
             prog_bar=False,
-            sync_dist=False,
         )
 
-        if self._is_global_zero():
-            self.recoder.train_step(avg_loss, self.current_lr())
-            # 每轮训练结束时统一保存一次，保证 metrics.json 中该轮 train/valid 都已写入
-            # （Lightning 中验证 hook 先于 on_train_epoch_end 执行，在此处保存可避免最后一轮 train 缺失）。
-            self.recoder.save_process()
+        self.recoder.train_step(avg_loss, self.current_lr())
+        # 每轮训练结束时统一保存一次，保证 metrics.json 中该轮 train/valid 都已写入
+        self.recoder.save_process()
 
     # =========================
     # validation
@@ -372,29 +396,17 @@ class System(l.LightningModule):
 
         avg_loss = float(avg_loss_tensor.detach().cpu())
 
-        # 这里不要 sync_dist=True。
-        # avg_loss_tensor 已经是全 rank 平均值。
-        # val_loss 仅作记录与进度条显示；checkpoint 挑选用的是下方上报的 val_mse。
         self.log(
             "val_loss",
             avg_loss_tensor.detach(),
             on_step=False,
             on_epoch=True,
             prog_bar=True,
-            sync_dist=False,
         )
 
-        self._reduce_recorder_accumulators()
-
-        # 所有 rank 都要计算并复位：取到全局指标供 checkpoint 监控，
-        # 同时避免 DDP 下非 rank0 累加器不复位导致后续轮次指标重复累加。
         metrics = self.recoder.metrics_statistics()
+        self.recoder.valid_step(avg_loss, metrics=metrics)
 
-        if self._is_global_zero():
-            self.recoder.valid_step(avg_loss, metrics=metrics)
-
-        # 验证跑完、该轮指标计算完成后，取本轮验证 MSE 作为 checkpoint 挑选判据
-        # （单输出模态，即该类别的 mse；与 metrics.json 里 valid 的 mse 同源同值）。
         values = [
             float(cate_metrics["mse"])
             for cate_metrics in metrics.values()
@@ -410,10 +422,9 @@ class System(l.LightningModule):
             on_step=False,
             on_epoch=True,
             prog_bar=True,
-            sync_dist=False,
         )
 
-        if self._is_global_zero() and monitor_value < self.best_valid_loss:
+        if monitor_value < self.best_valid_loss:
             self.best_valid_loss = monitor_value
             self.best_valid_epoch = self.current_epoch + 1
             print(
@@ -427,20 +438,6 @@ class System(l.LightningModule):
     # =========================
 
     def test_prepare(self, data_idx, is_save):
-        """
-        多卡时，每个 rank 取自己的 data_idx 连续分片。
-        DistributedSampler 把数据集等分成 N 份，按 rank 顺序分配，
-        所以 data_idx 的切片与 sampler 的分配一致。
-        """
-        self.rank_offset = 0
-        if self._dist_is_ready():
-            world_size = dist.get_world_size()
-            rank = dist.get_rank()
-            total = len(data_idx)
-            per_rank = math.ceil(total / world_size)
-            self.rank_offset = rank * per_rank
-            data_idx = data_idx[self.rank_offset : self.rank_offset + per_rank]
-
         self.data_idx = data_idx
         self.save_interval = self.configs.save_interval
         self.save_list = []
@@ -451,17 +448,16 @@ class System(l.LightningModule):
         start = batch_idx * self.batch_size
         end = min(start + output.shape[0], len(self.data_idx))
 
-        for i, local_lab in enumerate(range(start, end)):
-            global_lab = self.rank_offset + local_lab
-            if global_lab % self.save_interval == 0:
+        for i, lab in enumerate(range(start, end)):
+            if lab % self.save_interval == 0:
                 self.save_list.append(output[i].detach().cpu())
-                self.label_list.append(self.data_idx[local_lab])
+                self.label_list.append(self.data_idx[lab])
                 break
 
     def test_step(self, batch, batch_idx):
-        batch_x, batch_y = batch
+        batch_x, batch_y, metadata = self.unpack_batch(batch)
 
-        output = self(batch_x)
+        output = self(batch_x, **metadata)
         label = batch_y[:, :, self.label_idx[0]: self.label_idx[1], :, :]
 
         output = self.standardizer.de_standardizing(output, "metric")
@@ -481,13 +477,8 @@ class System(l.LightningModule):
         save_path = os.path.join(path, "outputs")
         os.makedirs(save_path, exist_ok=True)
 
-        if self._dist_is_ready():
-            rank = dist.get_rank()
-            data_file = os.path.join(save_path, f"out_data_rank{rank}.npy")
-            label_file = os.path.join(save_path, f"out_label_rank{rank}.json")
-        else:
-            data_file = os.path.join(save_path, "out_data.npy")
-            label_file = os.path.join(save_path, "out_label.json")
+        data_file = os.path.join(save_path, "out_data.npy")
+        label_file = os.path.join(save_path, "out_label.json")
 
         np.save(data_file, data)
 
@@ -495,11 +486,8 @@ class System(l.LightningModule):
             json.dump(self.label_list, f, ensure_ascii=False, indent=4)
 
     def on_test_epoch_end(self):
-        self._reduce_recorder_accumulators()
-
-        if self._is_global_zero():
-            self.recoder.test_step()
-            print(f"测试完成，结果已保存到 {self.configs.obj_dir}。", flush=True)
+        self.recoder.test_step()
+        print(f"测试完成，结果已保存到 {self.configs.obj_dir}。", flush=True)
 
         if self.save is True:
             self.test_save(self.configs.obj_dir)

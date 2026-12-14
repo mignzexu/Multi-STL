@@ -13,20 +13,9 @@ class Tester(object):
         self.model = model(self.configs)
         self.test_dataset = test_dataset
 
-        global_bs = int(self.configs.batch_size)
-        trainer_devices = int(getattr(self.configs, "devices", 1))
-        if trainer_devices > 1 and global_bs > 1:
-            if global_bs % trainer_devices != 0:
-                raise ValueError(
-                    f"batch_size={global_bs} 无法被 Lightning devices={trainer_devices} 整除"
-                )
-            batch_size = global_bs // trainer_devices
-        else:
-            batch_size = global_bs
-
         self.test_data = Data.DataLoader(
                 self.test_dataset,
-                batch_size=batch_size,
+                batch_size=int(self.configs.batch_size),
                 shuffle=False,
                 drop_last=False,
                 num_workers=int(getattr(self.configs, "num_workers", 4)),
@@ -41,7 +30,7 @@ class Tester(object):
         trainer_kwargs = {
             "default_root_dir": self.configs.obj_dir,
             "accelerator": self.configs.accelerator,
-            "devices": self.configs.devices,
+            "devices": 1,
             "logger": False,
             "enable_checkpointing": False,
             "enable_progress_bar": True,

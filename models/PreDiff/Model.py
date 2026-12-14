@@ -52,42 +52,52 @@ class Model(System):
         padding = torch.zeros(padding_shape, device=batch_x.device, dtype=batch_x.dtype)
         return torch.cat([padding, batch_x], dim=1)
 
-    def _sample_once(self, batch_x, sample_steps=None):
+    def _sample_once(self, batch_x, sample_steps=None, generator=None):
         return self.model.sample(
-            self._prepare_input_seq(batch_x),
-            steps=self.aft_seq_length,
-            sample_steps=sample_steps,
+            self._prepare_input_seq(batch_x), steps=self.aft_seq_length,
+            sample_steps=sample_steps, generator=generator,
+        )
+
+    def _forecast(self, batch_x, frames, sample_steps, generator):
+        if frames <= self.aft_seq_length:
+            return self._sample_once(batch_x, sample_steps, generator)[:, :frames]
+
+        if list(self.configs.in_category) != list(self.configs.out_category):
+            raise ValueError("PreDiff rolling inference requires identical input and output variable order")
+
+        history = self._prepare_input_seq(batch_x)
+        output = []
+        for offset in range(0, frames, self.aft_seq_length):
+            block = self._sample_once(history, sample_steps, generator)
+            output.append(block[:, :frames - offset])
+            history = torch.cat((history, block), dim=1)[:, -self.pre_seq_length:]
+        return torch.cat(output, dim=1)
+
+    @torch.no_grad()
+    def sample_ensemble(self, batch_x, *, frames=None, members=None, steps=None, generator=None):
+        frames = self.test_seq if frames is None else frames
+        members = int(self.model_configs.get("prediff_members", 4)) if members is None else members
+        if min(frames, members) < 1:
+            raise ValueError("PreDiff requires a positive number of frames and members")
+        return torch.stack(
+            [self._forecast(batch_x, frames, steps, generator) for _ in range(members)], dim=1,
         )
 
     def forward(self, batch_x, batch_y=None, **kwargs):
-        sample_steps = kwargs.get("sample_steps", None)
-
-        if self.test_seq <= self.aft_seq_length:
-            pred_y = self._sample_once(batch_x, sample_steps=sample_steps)
-            return pred_y[:, : self.test_seq]
-
-        if len(self.configs.in_category) != len(self.configs.out_category):
-            raise ValueError("PreDiff rolling inference requires matching input and output channels.")
-
-        pred_y = []
-        in_seq = self._prepare_input_seq(batch_x)
-        remaining = self.test_seq
-
-        while remaining > 0:
-            out_seq = self._sample_once(in_seq, sample_steps=sample_steps)
-            pred_y.append(out_seq[:, : min(remaining, out_seq.shape[1])])
-            remaining -= out_seq.shape[1]
-
-            if self.pre_seq_length > out_seq.shape[1]:
-                in_seq = torch.cat([in_seq[:, out_seq.shape[1] :], out_seq], dim=1)
-            else:
-                in_seq = out_seq[:, -self.pre_seq_length :]
-
-        return torch.cat(pred_y, dim=1)[:, : self.test_seq]
+        # Preserve the optional sampling-step override used by existing callers.
+        return self.sample_ensemble(
+            batch_x, steps=kwargs.get("sample_steps"), generator=kwargs.get("generator"),
+        ).mean(dim=1)
 
     def configure_optimizers(self):
-        optimizer, scheduler = build_optimizer(self.model, self.model_configs)
+        published_lr = getattr(self.configs, "published_lr", False)
+        optimizer, scheduler = build_optimizer(self.model, self.model_configs, with_epoch_scheduler=not published_lr)
         self._last_configured_optimizer = optimizer
+        if published_lr:
+            lr_config = self.step_lr(
+                optimizer, warmup_steps=round(0.1 * self.optimizer_steps()), start_factor=0.1, min_factor=0.001,
+            )
+            return {"optimizer": optimizer, "lr_scheduler": lr_config}
         return {
             "optimizer": optimizer,
             "lr_scheduler": {
@@ -96,8 +106,29 @@ class Model(System):
             },
         }
 
+    def on_load_checkpoint(self, checkpoint):
+        # Older PreDiff checkpoints saved every parameter in one optimizer
+        # group. Match that order once when migrating the frozen VAE state.
+        parameters = tuple(self.model.parameters())
+        if all(parameter.requires_grad for parameter in parameters):
+            return
+        optimizers = checkpoint.get("optimizer_states") or []
+        if len(optimizers) != 1:
+            return
+        saved = optimizers[0]
+        groups = saved["param_groups"]
+        if len(groups) != 1 or len(groups[0]["params"]) != len(parameters):
+            return
+        kept = []
+        for index, parameter in zip(groups[0]["params"], parameters):
+            if parameter.requires_grad:
+                kept.append(index)
+            else:
+                saved["state"].pop(index, None)
+        groups[0]["params"] = kept
+
     def training_step(self, batch, batch_idx):
-        batch_x, batch_y = batch
+        batch_x, batch_y, _ = self.unpack_batch(batch)
         target = self._slice_label(batch_y)
         loss = self.model.training_loss(self._prepare_input_seq(batch_x), target)
 
@@ -108,10 +139,16 @@ class Model(System):
         }
 
     def validation_step(self, batch, batch_idx):
-        batch_x, batch_y = batch
+        batch_x, batch_y, _ = self.unpack_batch(batch)
         target = self._slice_label(batch_y)
-        loss = self.model.training_loss(self._prepare_input_seq(batch_x), target)
-        pred = self._sample_once(batch_x, sample_steps=self.metric_sampling_steps)
+        world_size = self._trainer.world_size if self._trainer is not None else 1
+        seed = int(self.model_configs.get("seed", 42)) + world_size * batch_idx + self.global_rank
+        generator = torch.Generator(device=batch_x.device).manual_seed(seed)
+        loss = self.model.training_loss(self._prepare_input_seq(batch_x), target, generator=generator)
+        pred = self.sample_ensemble(
+            batch_x, frames=target.shape[1], steps=self.metric_sampling_steps,
+            members=int(self.model_configs.get("prediff_validation_members", 2)), generator=generator,
+        ).mean(dim=1)
 
         return {
             "val_loss": loss.detach(),
@@ -148,6 +185,7 @@ if __name__ == "__main__":
             prediff_timesteps=4,
             prediff_inference_timesteps=2,
             prediff_metric_sampling_steps=2,
+            prediff_members=2,
             prediff_use_relative_pos=False,
             std_method="z_score",
             std_params={
@@ -155,7 +193,7 @@ if __name__ == "__main__":
                 "metric": {"mean": [[[[[0.0]]]]], "std": [[[[[1.0]]]]]},
             },
             threshold=[[0.5]],
-            metrics=["mae"],
+            metrics=["mae", "mse"],
             obj_dir=str(debug_dir),
             save_interval=1,
         )

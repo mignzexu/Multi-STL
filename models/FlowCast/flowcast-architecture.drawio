@@ -1,0 +1,209 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mxfile host="Electron" type="device">
+  <diagram id="flowcast-weatherbench" name="FlowCast · WeatherBench">
+    <mxGraphModel grid="0" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="0" pageScale="1" pageWidth="1520" pageHeight="1290" math="0" shadow="0" background="#FFFFFF" adaptiveColors="auto">
+      <root>
+        <mxCell id="0"/>
+        <mxCell id="1" parent="0"/>
+        <mxCell id="kicker" value="MULTI-STL  /  WEATHERBENCH" style="text;html=1;align=left;verticalAlign=middle;strokeColor=none;fillColor=none;spacing=0;fontFamily=Arial;fontSize=15;fontStyle=1;fontColor=#365E7D;" vertex="1" parent="1">
+          <mxGeometry x="40" y="24" width="700" height="23" as="geometry"/>
+        </mxCell>
+        <mxCell id="title" value="FlowCast 模型架构" style="text;html=1;align=left;verticalAlign=middle;strokeColor=none;fillColor=none;spacing=0;fontFamily=Microsoft YaHei;fontSize=42;fontStyle=1;fontColor=#12293F;" vertex="1" parent="1">
+          <mxGeometry x="40" y="48" width="840" height="61" as="geometry"/>
+        </mxCell>
+        <mxCell id="subtitle" value="先学习逐帧压缩，再在潜空间学习由历史观测条件化的速度场" style="text;html=1;align=left;verticalAlign=middle;strokeColor=none;fillColor=none;spacing=0;fontFamily=Microsoft YaHei;fontSize=19;fontColor=#3C566F;" vertex="1" parent="1">
+          <mxGeometry x="41" y="111" width="890" height="28" as="geometry"/>
+        </mxCell>
+        <mxCell id="example" value="&lt;b&gt;示例：tp_1s 降水&lt;/b&gt;&lt;br&gt;12 小时历史 → 12 小时预报  ·  32 × 64 网格" style="rounded=1;arcSize=16;html=1;whiteSpace=wrap;align=left;spacingLeft=16;fillColor=#F0F4F8;strokeColor=none;fontFamily=Microsoft YaHei;fontSize=17;fontColor=#253F58;" vertex="1" parent="1">
+          <mxGeometry x="1070" y="57" width="402" height="72" as="geometry"/>
+        </mxCell>
+        <mxCell id="codec" value="01    Stage1 · 训练逐帧 KL 自编码器" style="swimlane;startSize=42;horizontal=1;rounded=1;arcSize=12;html=1;align=left;spacingLeft=18;fontFamily=Microsoft YaHei;fontStyle=1;fontSize=19;fontColor=#193F5E;fillColor=#E0EDF8;swimlaneFillColor=#F5F9FD;strokeColor=#C5D8E9;collapsible=0;pointerEvents=0;" vertex="1" parent="1">
+          <mxGeometry x="40" y="157" width="1432" height="150" as="geometry"/>
+        </mxCell>
+        <mxCell id="a-frame" value="&lt;b&gt;目标变量单帧&lt;/b&gt;&lt;br&gt;从历史或未来随机抽帧" style="rounded=1;arcSize=12;html=1;whiteSpace=wrap;fillColor=#FFFFFF;strokeColor=#C1D5E8;fontColor=#1B354D;fontFamily=Microsoft YaHei;fontSize=16;spacing=6;" vertex="1" parent="codec">
+          <mxGeometry x="26" y="62" width="200" height="65" as="geometry"/>
+        </mxCell>
+        <mxCell id="a-enc" value="&lt;b&gt;2D 编码器 E&lt;/b&gt;&lt;br&gt;空间尺寸缩小 8 倍" style="rounded=1;arcSize=12;html=1;whiteSpace=wrap;fillColor=#FFFFFF;strokeColor=#C1D5E8;fontColor=#1B354D;fontFamily=Microsoft YaHei;fontSize=16;" vertex="1" parent="codec">
+          <mxGeometry x="262" y="62" width="160" height="65" as="geometry"/>
+        </mxCell>
+        <mxCell id="a-post" value="&lt;b&gt;后验众数 μ&lt;/b&gt;&lt;br&gt;每帧 4 通道 × 4 × 8" style="rounded=1;arcSize=12;html=1;whiteSpace=wrap;fillColor=#E8F2FC;strokeColor=#A9C6E0;fontColor=#1B354D;fontFamily=Microsoft YaHei;fontSize=16;" vertex="1" parent="codec">
+          <mxGeometry x="458" y="62" width="180" height="65" as="geometry"/>
+        </mxCell>
+        <mxCell id="a-dec" value="&lt;b&gt;2D 解码器 D&lt;/b&gt;&lt;br&gt;重建原始空间网格" style="rounded=1;arcSize=12;html=1;whiteSpace=wrap;fillColor=#FFFFFF;strokeColor=#C1D5E8;fontColor=#1B354D;fontFamily=Microsoft YaHei;fontSize=16;" vertex="1" parent="codec">
+          <mxGeometry x="674" y="62" width="178" height="65" as="geometry"/>
+        </mxCell>
+        <mxCell id="a-loss" value="&lt;b&gt;L1 重建损失 + KL&lt;/b&gt;&lt;br&gt;预热后加入 PatchGAN" style="rounded=1;arcSize=12;html=1;whiteSpace=wrap;fillColor=#FFFFFF;strokeColor=#C1D5E8;fontColor=#1B354D;fontFamily=Microsoft YaHei;fontSize=16;" vertex="1" parent="codec">
+          <mxGeometry x="888" y="62" width="220" height="65" as="geometry"/>
+        </mxCell>
+        <mxCell id="a-ckpt" value="&lt;b&gt;最佳 VAE checkpoint&lt;/b&gt;&lt;br&gt;Stage2 加载并冻结 E、D" style="rounded=1;arcSize=12;html=1;whiteSpace=wrap;fillColor=#205275;strokeColor=none;fontColor=#FFFFFF;fontFamily=Microsoft YaHei;fontSize=17;" vertex="1" parent="codec">
+          <mxGeometry x="1144" y="62" width="260" height="65" as="geometry"/>
+        </mxCell>
+        <mxCell id="a1" edge="1" parent="codec" source="a-frame" target="a-enc" style="edgeStyle=orthogonalEdgeStyle;rounded=1;endArrow=block;endSize=7;strokeColor=#6282A0;strokeWidth=2;html=1;defaultLabelBackgroundColor=page;">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="a2" edge="1" parent="codec" source="a-enc" target="a-post" style="edgeStyle=orthogonalEdgeStyle;rounded=1;endArrow=block;endSize=7;strokeColor=#6282A0;strokeWidth=2;html=1;defaultLabelBackgroundColor=page;">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="a3" edge="1" parent="codec" source="a-post" target="a-dec" style="edgeStyle=orthogonalEdgeStyle;rounded=1;endArrow=block;endSize=7;strokeColor=#6282A0;strokeWidth=2;html=1;defaultLabelBackgroundColor=page;">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="a4" edge="1" parent="codec" source="a-dec" target="a-loss" style="edgeStyle=orthogonalEdgeStyle;rounded=1;endArrow=block;endSize=7;strokeColor=#6282A0;strokeWidth=2;html=1;defaultLabelBackgroundColor=page;">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="a5" edge="1" parent="codec" source="a-loss" target="a-ckpt" style="edgeStyle=orthogonalEdgeStyle;rounded=1;endArrow=block;endSize=7;strokeColor=#6282A0;strokeWidth=2;html=1;defaultLabelBackgroundColor=page;">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="train" value="02    Stage2 · 训练条件速度场  /  Conditional Flow Matching" style="swimlane;startSize=42;horizontal=1;rounded=1;arcSize=12;html=1;align=left;spacingLeft=18;fontFamily=Microsoft YaHei;fontStyle=1;fontSize=19;fontColor=#684024;fillColor=#F8E8D8;swimlaneFillColor=#FFFAF4;strokeColor=#EBD6C1;collapsible=0;pointerEvents=0;" vertex="1" parent="1">
+          <mxGeometry x="40" y="323" width="1432" height="277" as="geometry"/>
+        </mxCell>
+        <mxCell id="b-history" value="&lt;b&gt;历史观测 x&lt;/b&gt;&lt;br&gt;12 帧 · WeatherBench" style="rounded=1;arcSize=12;html=1;whiteSpace=wrap;fillColor=#FFFFFF;strokeColor=#E4C9AF;fontColor=#543821;fontFamily=Microsoft YaHei;fontSize=16;" vertex="1" parent="train">
+          <mxGeometry x="26" y="62" width="183" height="65" as="geometry"/>
+        </mxCell>
+        <mxCell id="b-truth" value="&lt;b&gt;未来真值 y&lt;/b&gt;&lt;br&gt;12 帧 · 构造训练目标" style="rounded=1;arcSize=12;html=1;whiteSpace=wrap;fillColor=#FFFFFF;strokeColor=#E4C9AF;fontColor=#543821;fontFamily=Microsoft YaHei;fontSize=16;" vertex="1" parent="train">
+          <mxGeometry x="26" y="165" width="183" height="65" as="geometry"/>
+        </mxCell>
+        <mxCell id="b-enc" value="&lt;b&gt;共享冻结编码器 E&lt;/b&gt;&lt;br&gt;取众数后做潜变量标准化&lt;br&gt;&lt;span style=&quot;font-size:13px;color:#76583C&quot;&gt;统计量仅由训练集估计&lt;/span&gt;" style="rounded=1;arcSize=12;html=1;whiteSpace=wrap;fillColor=#FFFFFF;strokeColor=#E4C9AF;fontColor=#543821;fontFamily=Microsoft YaHei;fontSize=16;" vertex="1" parent="train">
+          <mxGeometry x="251" y="101" width="222" height="90" as="geometry"/>
+        </mxCell>
+        <mxCell id="b-cond" value="&lt;b&gt;历史条件 c&lt;/b&gt;&lt;br&gt;历史潜变量序列" style="rounded=1;arcSize=12;html=1;whiteSpace=wrap;fillColor=#FFFFFF;strokeColor=#E4C9AF;fontColor=#543821;fontFamily=Microsoft YaHei;fontSize=16;" vertex="1" parent="train">
+          <mxGeometry x="530" y="62" width="193" height="65" as="geometry"/>
+        </mxCell>
+        <mxCell id="b-path" value="&lt;b&gt;高斯噪声 → 真值潜变量&lt;/b&gt;&lt;br&gt;z&lt;sub&gt;τ&lt;/sub&gt; = (1−τ)z&lt;sub&gt;0&lt;/sub&gt; + τz&lt;sub&gt;1&lt;/sub&gt; + 0.01ε&lt;br&gt;&lt;span style=&quot;font-size:13px;color:#76583C&quot;&gt;z&lt;sub&gt;0&lt;/sub&gt;、ε 独立高斯；τ 均匀采样于 [0, 1]&lt;/span&gt;" style="rounded=1;arcSize=12;html=1;whiteSpace=wrap;fillColor=#FFF1E5;strokeColor=#DBB693;fontColor=#543821;fontFamily=Microsoft YaHei;fontSize=16;spacing=5;" vertex="1" parent="train">
+          <mxGeometry x="530" y="155" width="291" height="88" as="geometry"/>
+        </mxCell>
+        <mxCell id="b-net" value="&lt;b&gt;Cuboid Transformer U-Net&lt;/b&gt;&lt;br&gt;预测速度 v&lt;sub&gt;θ&lt;/sub&gt;(z&lt;sub&gt;τ&lt;/sub&gt;, τ | c)&lt;br&gt;&lt;span style=&quot;font-size:13px;color:#FFE4CD&quot;&gt;网络细节见下方&lt;/span&gt;" style="rounded=1;arcSize=12;html=1;whiteSpace=wrap;fillColor=#90532A;strokeColor=none;fontColor=#FFFFFF;fontFamily=Microsoft YaHei;fontSize=17;spacing=5;" vertex="1" parent="train">
+          <mxGeometry x="858" y="59" width="255" height="74" as="geometry"/>
+        </mxCell>
+        <mxCell id="b-target" value="&lt;b&gt;目标速度&lt;/b&gt;&lt;br&gt;u = z&lt;sub&gt;1&lt;/sub&gt; − z&lt;sub&gt;0&lt;/sub&gt;" style="rounded=1;arcSize=12;html=1;whiteSpace=wrap;fillColor=#FFFFFF;strokeColor=#E4C9AF;fontColor=#543821;fontFamily=Microsoft YaHei;fontSize=17;" vertex="1" parent="train">
+          <mxGeometry x="1164" y="166" width="240" height="66" as="geometry"/>
+        </mxCell>
+        <mxCell id="b-loss" value="&lt;b&gt;速度匹配 MSE&lt;/b&gt;&lt;br&gt;更新 θ，并维护采样用 EMA" style="rounded=1;arcSize=12;html=1;whiteSpace=wrap;fillColor=#FFF1E5;strokeColor=#DBB693;fontColor=#543821;fontFamily=Microsoft YaHei;fontSize=16;" vertex="1" parent="train">
+          <mxGeometry x="1164" y="62" width="240" height="65" as="geometry"/>
+        </mxCell>
+        <mxCell id="b1" edge="1" parent="train" source="b-history" target="b-enc" style="edgeStyle=orthogonalEdgeStyle;rounded=1;endArrow=block;endSize=7;strokeColor=#A47753;strokeWidth=2;html=1;defaultLabelBackgroundColor=page;exitX=1;exitY=0.5;entryX=0;entryY=0.25;">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="b2" edge="1" parent="train" source="b-truth" target="b-enc" style="edgeStyle=orthogonalEdgeStyle;rounded=1;endArrow=block;endSize=7;strokeColor=#A47753;strokeWidth=2;html=1;defaultLabelBackgroundColor=page;exitX=1;exitY=0.5;entryX=0;entryY=0.75;">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="b3" edge="1" parent="train" source="b-enc" target="b-cond" style="edgeStyle=orthogonalEdgeStyle;rounded=1;endArrow=block;endSize=7;strokeColor=#A47753;strokeWidth=2;html=1;defaultLabelBackgroundColor=page;exitX=1;exitY=0.27;entryX=0;entryY=0.5;">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="b4" value="z₁" edge="1" parent="train" source="b-enc" target="b-path" style="edgeStyle=orthogonalEdgeStyle;rounded=1;endArrow=block;endSize=7;strokeColor=#A47753;strokeWidth=2;html=1;defaultLabelBackgroundColor=page;labelBackgroundColor=#FFFAF4;fontFamily=Microsoft YaHei;fontSize=15;fontColor=#684024;exitX=1;exitY=0.78;entryX=0;entryY=0.5;">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="b5" edge="1" parent="train" source="b-cond" target="b-net" style="edgeStyle=orthogonalEdgeStyle;rounded=1;endArrow=block;endSize=7;strokeColor=#A47753;strokeWidth=2;html=1;defaultLabelBackgroundColor=page;exitX=1;exitY=0.5;entryX=0;entryY=0.48;">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="b6" value="z&lt;sub&gt;τ&lt;/sub&gt;, τ" edge="1" parent="train" source="b-path" target="b-net" style="edgeStyle=orthogonalEdgeStyle;rounded=1;endArrow=block;endSize=7;strokeColor=#A47753;strokeWidth=2;html=1;defaultLabelBackgroundColor=page;labelBackgroundColor=#FFFAF4;fontFamily=Microsoft YaHei;fontSize=15;fontColor=#684024;exitX=1;exitY=0.22;entryX=0.40;entryY=1;">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="b7" value="z₀, z₁" edge="1" parent="train" source="b-path" target="b-target" style="edgeStyle=orthogonalEdgeStyle;rounded=1;endArrow=block;endSize=7;strokeColor=#A47753;strokeWidth=2;html=1;defaultLabelBackgroundColor=page;labelBackgroundColor=#FFFAF4;fontFamily=Microsoft YaHei;fontSize=15;fontColor=#684024;exitX=1;exitY=0.50;entryX=0;entryY=0.50;">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="b8" edge="1" parent="train" source="b-net" target="b-loss" style="edgeStyle=orthogonalEdgeStyle;rounded=1;endArrow=block;endSize=7;strokeColor=#A47753;strokeWidth=2;html=1;defaultLabelBackgroundColor=page;">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="b9" edge="1" parent="train" source="b-target" target="b-loss" style="edgeStyle=orthogonalEdgeStyle;rounded=1;endArrow=block;endSize=7;strokeColor=#A47753;strokeWidth=2;html=1;defaultLabelBackgroundColor=page;exitX=0.5;exitY=0;entryX=0.5;entryY=1;">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="predict" value="03    测试 · 集合预报  /  只提供历史观测" style="swimlane;startSize=42;horizontal=1;rounded=1;arcSize=12;html=1;align=left;spacingLeft=18;fontFamily=Microsoft YaHei;fontStyle=1;fontSize=19;fontColor=#14534C;fillColor=#DDEFEA;swimlaneFillColor=#F5FAF8;strokeColor=#BFDCD3;collapsible=0;pointerEvents=0;" vertex="1" parent="1">
+          <mxGeometry x="40" y="616" width="1432" height="207" as="geometry"/>
+        </mxCell>
+        <mxCell id="c-cond" value="&lt;b&gt;历史条件 c&lt;/b&gt;&lt;br&gt;冻结 E + 潜变量标准化" style="rounded=1;arcSize=12;html=1;whiteSpace=wrap;fillColor=#FFFFFF;strokeColor=#B9D7CE;fontColor=#194940;fontFamily=Microsoft YaHei;fontSize=16;" vertex="1" parent="predict">
+          <mxGeometry x="26" y="57" width="181" height="57" as="geometry"/>
+        </mxCell>
+        <mxCell id="c-noise" value="&lt;b&gt;8 个独立高斯起点&lt;/b&gt;&lt;br&gt;默认测试成员数" style="rounded=1;arcSize=12;html=1;whiteSpace=wrap;fillColor=#FFFFFF;strokeColor=#B9D7CE;fontColor=#194940;fontFamily=Microsoft YaHei;fontSize=16;" vertex="1" parent="predict">
+          <mxGeometry x="26" y="129" width="181" height="57" as="geometry"/>
+        </mxCell>
+        <mxCell id="c-ode" value="&lt;b&gt;Euler 积分 · 10 步&lt;/b&gt;&lt;br&gt;z ← z + Δτ · v&lt;sub&gt;EMA&lt;/sub&gt;(z, τ | c)&lt;br&gt;&lt;span style=&quot;font-size:13px;color:#CDECE4&quot;&gt;每个成员独立从 τ = 0 积分到 1&lt;/span&gt;" style="rounded=1;arcSize=12;html=1;whiteSpace=wrap;fillColor=#1B645B;strokeColor=none;fontColor=#FFFFFF;fontFamily=Microsoft YaHei;fontSize=17;spacing=5;" vertex="1" parent="predict">
+          <mxGeometry x="249" y="85" width="261" height="74" as="geometry"/>
+        </mxCell>
+        <mxCell id="c-dec" value="&lt;b&gt;还原并逐成员解码&lt;/b&gt;&lt;br&gt;逆潜变量标准化 → 冻结 D" style="rounded=1;arcSize=12;html=1;whiteSpace=wrap;fillColor=#FFFFFF;strokeColor=#B9D7CE;fontColor=#194940;fontFamily=Microsoft YaHei;fontSize=16;" vertex="1" parent="predict">
+          <mxGeometry x="552" y="85" width="230" height="74" as="geometry"/>
+        </mxCell>
+        <mxCell id="c-ensemble" value="&lt;b&gt;集合成员&lt;/b&gt;&lt;br&gt;[B, 8, 12, 1, 32, 64]&lt;br&gt;&lt;span style=&quot;font-family:Consolas;font-size:14px;color:#3B675F&quot;&gt;sample_ensemble()&lt;/span&gt;" style="rounded=1;arcSize=12;html=1;whiteSpace=wrap;fillColor=#E6F4EF;strokeColor=#A9CFC2;fontColor=#194940;fontFamily=Microsoft YaHei;fontSize=16;" vertex="1" parent="predict">
+          <mxGeometry x="824" y="85" width="228" height="74" as="geometry"/>
+        </mxCell>
+        <mxCell id="c-mean" value="&lt;b&gt;集合均值 · [B, 12, 1, 32, 64]&lt;/b&gt;&lt;br&gt;Multi-STL 反标准化并评分；可保存" style="rounded=1;arcSize=12;html=1;whiteSpace=wrap;fillColor=#FFFFFF;strokeColor=#B9D7CE;fontColor=#194940;fontFamily=Microsoft YaHei;fontSize=16;" vertex="1" parent="predict">
+          <mxGeometry x="1094" y="85" width="310" height="74" as="geometry"/>
+        </mxCell>
+        <mxCell id="c1" edge="1" parent="predict" source="c-cond" target="c-ode" style="edgeStyle=orthogonalEdgeStyle;rounded=1;endArrow=block;endSize=7;strokeColor=#4B847A;strokeWidth=2;html=1;defaultLabelBackgroundColor=page;exitX=1;exitY=0.5;entryX=0;entryY=0.25;">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="c2" edge="1" parent="predict" source="c-noise" target="c-ode" style="edgeStyle=orthogonalEdgeStyle;rounded=1;endArrow=block;endSize=7;strokeColor=#4B847A;strokeWidth=2;html=1;defaultLabelBackgroundColor=page;exitX=1;exitY=0.5;entryX=0;entryY=0.75;">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="c3" edge="1" parent="predict" source="c-ode" target="c-dec" style="edgeStyle=orthogonalEdgeStyle;rounded=1;endArrow=block;endSize=7;strokeColor=#4B847A;strokeWidth=2;html=1;defaultLabelBackgroundColor=page;">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="c4" edge="1" parent="predict" source="c-dec" target="c-ensemble" style="edgeStyle=orthogonalEdgeStyle;rounded=1;endArrow=block;endSize=7;strokeColor=#4B847A;strokeWidth=2;html=1;defaultLabelBackgroundColor=page;">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="c5" edge="1" parent="predict" source="c-ensemble" target="c-mean" style="edgeStyle=orthogonalEdgeStyle;rounded=1;endArrow=block;endSize=7;strokeColor=#4B847A;strokeWidth=2;html=1;defaultLabelBackgroundColor=page;">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="unet" value="速度场网络细节  /  默认 Cuboid Transformer U-Net（中间张量省略 B，顺序为 T × h × w × C）" style="swimlane;startSize=42;horizontal=1;rounded=1;arcSize=12;html=1;align=left;spacingLeft=18;fontFamily=Microsoft YaHei;fontStyle=1;fontSize=18;fontColor=#393B70;fillColor=#EAEAF8;swimlaneFillColor=#F8F8FD;strokeColor=#D2D3EB;collapsible=0;pointerEvents=0;" vertex="1" parent="1">
+          <mxGeometry x="40" y="840" width="1432" height="342" as="geometry"/>
+        </mxCell>
+        <mxCell id="d-stack" value="&lt;b&gt;历史与待预测潜变量&lt;/b&gt;&lt;br&gt;沿时间拼接；附加观测标记&lt;br&gt;&lt;span style=&quot;font-size:13px;color:#575886&quot;&gt;历史 = 1，未来 = 0&lt;/span&gt;" style="rounded=1;arcSize=12;html=1;whiteSpace=wrap;fillColor=#FFFFFF;strokeColor=#CACBE5;fontColor=#33345A;fontFamily=Microsoft YaHei;fontSize=16;" vertex="1" parent="unet">
+          <mxGeometry x="26" y="72" width="211" height="78" as="geometry"/>
+        </mxCell>
+        <mxCell id="d-proj" value="&lt;b&gt;输入投影&lt;/b&gt;&lt;br&gt;+ 位置嵌入 T + H + W" style="rounded=1;arcSize=12;html=1;whiteSpace=wrap;fillColor=#FFFFFF;strokeColor=#CACBE5;fontColor=#33345A;fontFamily=Microsoft YaHei;fontSize=16;" vertex="1" parent="unet">
+          <mxGeometry x="273" y="72" width="171" height="78" as="geometry"/>
+        </mxCell>
+        <mxCell id="d-hi-enc" value="&lt;b&gt;编码 · 高分辨率&lt;/b&gt;&lt;br&gt;轴向块 × 4&lt;br&gt;24 × 4 × 8 × 192" style="rounded=1;arcSize=12;html=1;whiteSpace=wrap;fillColor=#EFEFFD;strokeColor=#B3B5DB;fontColor=#33345A;fontFamily=Microsoft YaHei;fontSize=16;" vertex="1" parent="unet">
+          <mxGeometry x="482" y="72" width="182" height="78" as="geometry"/>
+        </mxCell>
+        <mxCell id="d-plus" value="+" style="ellipse;aspect=fixed;html=1;fillColor=#54588E;strokeColor=none;fontColor=#FFFFFF;fontFamily=Arial;fontSize=25;fontStyle=1;" vertex="1" parent="unet">
+          <mxGeometry x="972" y="93" width="37" height="37" as="geometry"/>
+        </mxCell>
+        <mxCell id="d-hi-dec" value="&lt;b&gt;解码 · 高分辨率&lt;/b&gt;&lt;br&gt;轴向块 × 4&lt;br&gt;24 × 4 × 8 × 192" style="rounded=1;arcSize=12;html=1;whiteSpace=wrap;fillColor=#EFEFFD;strokeColor=#B3B5DB;fontColor=#33345A;fontFamily=Microsoft YaHei;fontSize=16;" vertex="1" parent="unet">
+          <mxGeometry x="1043" y="72" width="158" height="78" as="geometry"/>
+        </mxCell>
+        <mxCell id="d-out" value="&lt;b&gt;输出未来速度 v&lt;/b&gt;&lt;br&gt;留后 12 帧、线性投影&lt;br&gt;12 × 4 × 8 × 4" style="rounded=1;arcSize=12;html=1;whiteSpace=wrap;fillColor=#FFFFFF;strokeColor=#CACBE5;fontColor=#33345A;fontFamily=Microsoft YaHei;fontSize=16;" vertex="1" parent="unet">
+          <mxGeometry x="1237" y="72" width="167" height="78" as="geometry"/>
+        </mxCell>
+        <mxCell id="d-low-enc" value="&lt;b&gt;编码 · 低分辨率&lt;/b&gt;&lt;br&gt;轴向块 × 4&lt;br&gt;24 × 2 × 4 × 384" style="rounded=1;arcSize=12;html=1;whiteSpace=wrap;fillColor=#EFEFFD;strokeColor=#B3B5DB;fontColor=#33345A;fontFamily=Microsoft YaHei;fontSize=16;" vertex="1" parent="unet">
+          <mxGeometry x="482" y="215" width="182" height="78" as="geometry"/>
+        </mxCell>
+        <mxCell id="d-low-dec" value="&lt;b&gt;解码 · 低分辨率&lt;/b&gt;&lt;br&gt;轴向块 × 4&lt;br&gt;24 × 2 × 4 × 384" style="rounded=1;arcSize=12;html=1;whiteSpace=wrap;fillColor=#EFEFFD;strokeColor=#B3B5DB;fontColor=#33345A;fontFamily=Microsoft YaHei;fontSize=16;" vertex="1" parent="unet">
+          <mxGeometry x="899" y="215" width="183" height="78" as="geometry"/>
+        </mxCell>
+        <mxCell id="d-time" value="&lt;b&gt;流时间 τ&lt;/b&gt;&lt;br&gt;正弦嵌入 → MLP → 时间条件残差块&lt;br&gt;在每个轴向块前注入，不改变预报时长。" style="rounded=1;arcSize=12;html=1;whiteSpace=wrap;align=left;spacingLeft=14;fillColor=#F0F0F8;strokeColor=none;fontColor=#424465;fontFamily=Microsoft YaHei;fontSize=15;" vertex="1" parent="unet">
+          <mxGeometry x="26" y="215" width="418" height="78" as="geometry"/>
+        </mxCell>
+        <mxCell id="d-axial" value="&lt;b&gt;一个轴向块&lt;/b&gt;&lt;br&gt;沿时间、高度、宽度依次做&lt;br&gt;自注意力（4 头）与前馈计算。" style="rounded=1;arcSize=12;html=1;whiteSpace=wrap;align=left;spacingLeft=14;fillColor=#F0F0F8;strokeColor=none;fontColor=#424465;fontFamily=Microsoft YaHei;fontSize=15;" vertex="1" parent="unet">
+          <mxGeometry x="1120" y="215" width="284" height="78" as="geometry"/>
+        </mxCell>
+        <mxCell id="d1" edge="1" parent="unet" source="d-stack" target="d-proj" style="edgeStyle=orthogonalEdgeStyle;rounded=1;endArrow=block;endSize=7;strokeColor=#7476AD;strokeWidth=2;html=1;defaultLabelBackgroundColor=page;">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="d2" edge="1" parent="unet" source="d-proj" target="d-hi-enc" style="edgeStyle=orthogonalEdgeStyle;rounded=1;endArrow=block;endSize=7;strokeColor=#7476AD;strokeWidth=2;html=1;defaultLabelBackgroundColor=page;">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="d3" value="Patch Merging&lt;br&gt;空间尺寸减半" edge="1" parent="unet" source="d-hi-enc" target="d-low-enc" style="edgeStyle=orthogonalEdgeStyle;rounded=1;endArrow=block;endSize=7;strokeColor=#7476AD;strokeWidth=2;html=1;defaultLabelBackgroundColor=page;labelBackgroundColor=#F8F8FD;fontFamily=Microsoft YaHei;fontSize=14;fontColor=#494B7A;exitX=0.5;exitY=1;entryX=0.5;entryY=0;">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="d4" edge="1" parent="unet" source="d-low-enc" target="d-low-dec" style="edgeStyle=orthogonalEdgeStyle;rounded=1;endArrow=block;endSize=7;strokeColor=#7476AD;strokeWidth=2;html=1;defaultLabelBackgroundColor=page;">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="d5" value="最近邻上采样 × 2&lt;br&gt;+ Conv2d" edge="1" parent="unet" source="d-low-dec" target="d-plus" style="edgeStyle=orthogonalEdgeStyle;rounded=1;endArrow=block;endSize=7;strokeColor=#7476AD;strokeWidth=2;html=1;defaultLabelBackgroundColor=page;labelBackgroundColor=#F8F8FD;fontFamily=Microsoft YaHei;fontSize=14;fontColor=#494B7A;exitX=0.5;exitY=0;entryX=0.5;entryY=1;">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="d-skip" value="同尺度跳连" edge="1" parent="unet" source="d-hi-enc" target="d-plus" style="edgeStyle=orthogonalEdgeStyle;rounded=1;endArrow=block;endSize=7;strokeColor=#7476AD;strokeWidth=2;html=1;defaultLabelBackgroundColor=page;labelBackgroundColor=#F8F8FD;fontFamily=Microsoft YaHei;fontSize=14;fontColor=#494B7A;exitX=1;exitY=0.5;entryX=0;entryY=0.5;">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="d6" edge="1" parent="unet" source="d-plus" target="d-hi-dec" style="edgeStyle=orthogonalEdgeStyle;rounded=1;endArrow=block;endSize=7;strokeColor=#7476AD;strokeWidth=2;html=1;defaultLabelBackgroundColor=page;">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="d7" edge="1" parent="unet" source="d-hi-dec" target="d-out" style="edgeStyle=orthogonalEdgeStyle;rounded=1;endArrow=block;endSize=7;strokeColor=#7476AD;strokeWidth=2;html=1;defaultLabelBackgroundColor=page;">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="footer" value="像素输入由 WeatherBench 加载器标准化。多变量输入时，历史辅助场经空间投影后加到条件 c 上。EMA 为速度网络参数的指数移动平均。" style="text;html=1;align=left;verticalAlign=middle;strokeColor=none;fillColor=none;spacing=0;fontFamily=Microsoft YaHei;fontSize=15;fontColor=#4F6074;" vertex="1" parent="1">
+          <mxGeometry x="40" y="1196" width="1432" height="25" as="geometry"/>
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

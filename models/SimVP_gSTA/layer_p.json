@@ -1,0 +1,27 @@
+{
+    "0": {
+        "description": "单卡模式：所有层统一留在主卡",
+        "mode": "single"
+    },
+    "1": {
+        "description": "2卡层分配示例（如 --gpus '0,3' 或 '2,1'）：分配编号1放 enc/dec 与前4层，分配编号2放后4层",
+        "default_slot": 1,
+        "rules": [
+            {"module": "enc", "slot": 1},
+            {"module": "hid.enc[0:4]", "slot": 1},
+            {"module": "hid.enc[4:8]", "slot": 2},
+            {"module": "dec", "slot": 1}
+        ]
+    },
+    "2": {
+        "description": "3卡层分配示例（如 --gpus '0,2,5' 或 '3,1,0'）：将 MidMetaNet 8层切分到分配编号 1/2/3",
+        "default_slot": 1,
+        "rules": [
+            {"module": "enc", "slot": 1},
+            {"module": "hid.enc[0:3]", "slot": 1},
+            {"module": "hid.enc[3:6]", "slot": 2},
+            {"module": "hid.enc[6:8]", "slot": 3},
+            {"module": "dec", "slot": 1}
+        ]
+    }
+}

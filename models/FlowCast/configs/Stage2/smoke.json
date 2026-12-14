@@ -1,0 +1,11 @@
+{
+    "flowcast_codec_project": "flowcast_vae_smoke",
+    "flowcast_base_units": 16,
+    "flowcast_depth": [1, 1],
+    "flowcast_heads": 2,
+    "flowcast_calibration_windows": 4,
+    "flowcast_steps": 2,
+    "flowcast_members": 2,
+    "limit_train_batches": 2,
+    "limit_val_batches": 1
+}

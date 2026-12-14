@@ -1,0 +1,6 @@
+{
+    "ssldm_optimizer": "adam",
+    "weight_decay": 0.0,
+    "ssldm_ema_decay": 0.998,
+    "ssldm_ema_every": 10
+}

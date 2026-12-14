@@ -1,6 +1,6 @@
 # Multi-STL
 
-多源数据融合降水临近预报模型 —— 基于 PyTorch Lightning 的时空序列预测框架。
+多源数据融合气象时空序列预测与临近预报框架 —— 基于 PyTorch Lightning 的统一训练、评估与可视化平台。
 
 ## 目录
 
@@ -10,93 +10,77 @@
 - [使用说明](#使用说明)
   - [训练](#训练)
   - [测试](#测试)
-  - [多卡训练](#多卡训练)
-  - [可视化](#可视化)
+  - [多卡层分配（LayerParallel）](#多卡层分配layerparallel)
+  - [可视化与曲线绘制](#可视化与曲线绘制)
 - [核心架构](#核心架构)
 - [已集成的模型](#已集成的模型)
 - [数据集](#数据集)
 - [配置说明](#配置说明)
+- [多阶段独立训练](#多阶段独立训练)
 
 ## 项目简介
 
-Multi-STL 是一个面向气象临近预报的深度学习框架，支持多源观测数据（雷达回波、降水、风场、温度等）的时空序列建模。框架采用 **System-Model 双层架构**，以 PyTorch Lightning 为训练引擎，原生支持单卡/多卡（DDP/FSDP/DeepSpeed）训练、混合精度和不限期续训。
+Multi-STL 是一个面向气象临近预报与时空序列建模的深度学习框架，支持全球再分析格点（WeatherBench）与区域多源观测格点（SDweather）上的风速、降水、云量、温度、雷达回波等变量预测，涵盖从经典确定性网络到扩散模型、流匹配与多阶段潜空间生成的 30+ 模型基线。
 
 核心设计理念：
 
-- **System 层**（`models/Model_system.py`）：所有模型共享的训练基础设施 —— 分布式 loss 统计、指标记录、标准化管道、Checkpoint 管理；
-- **Model 层**（各 `models/*/Model.py`）：具体模型的前向传播、损失函数、优化器配置。
+- **System–Model 双层架构**：
+  - **System 层**（`models/Model_system.py`）：所有模型共享的训练基础设施 —— 指标累加、物理量反标准化、Checkpoint 管理、单进程多卡层分配（`LayerParallel`）；
+  - **Model 层**（各 `models/*/Model.py`）：具体模型的前向传播、损失函数、优化器与推理滚动逻辑。
+- **单进程 + 多卡模型层分配**：框架固定以单进程运行（Lightning `devices=1`），通过 `LayerParallel` + 模型目录下的 `layer_p.json` 按需将模型子层切分到多张 GPU，无需 DDP/FSDP 即可在高分辨率下缓解单卡显存瓶颈，且保持完整 batch 的 BatchNorm 统计量与旧 Checkpoint 兼容。
+- **多阶段独立工程训练**：每个训练阶段拥有独立工程目录、配置快照、优化器与权重归属，后阶段通过冻结加载器与 SHA-256 摘要校验安全复用前阶段骨干或编解码器。
 
 ## 目录结构
 
-```
+```text
 Multi-STL/
-├── main.py                  # 入口脚本，解析 CLI 参数并分发到 train/test 流程
-├── visualization.py         # 预测结果可视化工具，支持单图 / 对比图 / GIF 导出
-├── look.py                  # 快速检查 .npy 文件形状的调试工具
+├── main.py                      # 统一 CLI 入口，解析参数并调度 train / test
+├── visualization.py             # 测试预测结果可视化工具（单图 / 对比图 / GIF）
 │
-├── models/                  # 模型仓库（17 个模型，17 个已适配 System 架构）
-│   ├── Model_system.py      # ★ 所有模型的基类，继承 LightningModule
-│   ｜                         定义 training_step / validation_step / test_step 标准流程
-│   ├── SimVP_gSTA/          # gSTA（默认模型），基于 Transformer 的视频预测
-│   ├── MSRadar/             # MS-RadarFormer，面向雷达数据的 Transformer
-│   ├── STPANet/             # 时空渐进注意力网络
-│   ├── TAU/                 # 时间注意力单元
-│   ├── SwinLSTM/            # Swin + LSTM 混合架构
-│   ├── ConvLSTM/            # 卷积 LSTM
-│   ├── E3DLSTM/             # 3D 卷积 LSTM（含 PredRNN）
-│   ├── MAU/                 # 运动感知单元
-│   ├── MIM/                 # 记忆交互模块
-│   ├── MMVP/                # 多模态视频预测
-│   ├── PerdRNNpp/           # PredRNN++（含梯度高速网络）
-│   ├── PhyDNet/             # 物理约束网络
-│   ├── PoolFormer/          # PoolFormer（含 gSTA 变体）
-│   ├── PreDiff/             # 预训练扩散模型
-│   ├── PredRNN/             # PredRNN 原始版本
-│   ├── PredRNNv2/           # PredRNN v2
-│   └── SimVP_IncepU/        # SimVP + InceptionU
+├── models/                      # 模型仓库（33 个注册键，全部继承 System 基类）
+│   ├── Model_system.py          # ★ 基类 System（LightningModule）+ 多卡层分配类 LayerParallel
+│   ├── stage_sources.py         # 多阶段冻结来源加载与 SHA-256 摘要校验
+│   ├── ensemble.py              # 集合预测滚动与纬度加权经验 CRPS 评估
+│   ├── diffusers_compat.py      # diffusers 兼容层
+│   ├── MIGRATION_GUIDE.md       # 模型迁移规范与模板
+│   ├── tests/                   # 迁移契约与回归单元测试
+│   ├── SimVP_gSTA/              # 默认模型（含 layer_p.json 多卡分层试点示例）
+│   ├── FlowCast/ / CasCast/ ... # 扩散模型、流匹配与多阶段前沿气象模型
+│   └── test2/                   # 多阶段冻结复用参考原型与详细文档
 │
-├── dataset/                 # 数据集加载与预处理
-│   ├── SDweather/           # 站点观测天气数据
-│   │   ├── dataloader_SD.py # SD 数据加载器
-│   │   ├── configs/         # 数据集配置文件（config1~config5）
-│   │   └── vis/             # 可视化画笔
-│   └── WeatherBench/        # WeatherBench 气象基准数据
-│       ├── dataloader_WB.py # WB 数据加载器
-│       ├── configs/         # 数据集配置文件
-│       └── vis_WB.py        # 可视化画笔
+├── dataset/                     # 数据集加载、配置与可视化画笔
+│   ├── data.txt                 # 原始数据目录布局说明
+│   ├── WeatherBench/            # WeatherBench（/dev/shm mmap 缓存、configs/*.json、vis_WB.py）
+│   └── SDweather/               # 山东区域多源观测（/dev/shm mmap 缓存、configs/*.json、vis/）
 │
-├── Instrument/              # 工厂 & 基础工具层
-│   ├── models.py            # Model_Instrument：按模型名动态导入 Model 类并注入配置
-│   ├── datasets.py          # Dataset_Instrument：按数据集名加载对应的 Dataloader
-│   └── standardizer.py      # Load_Standardizer：管理数据标准化/反标准化方法
+├── Instrument/                  # 工厂装配层
+│   ├── models.py                # Model_Instrument：按 -mod（与 -ts）动态加载模型并注入超参
+│   ├── datasets.py              # Dataset_Instrument：按 -ds 与 -dc 加载数据集并注入数据配置
+│   └── standardizer.py          # Load_Standardizer：标准化 / 反标准化调度
 │
-├── train_test/              # 训练 & 测试引擎
-│   ├── trainer.py           # Trainer：封装 Lightning Trainer，处理 DataLoader / 策略 / Checkpoint
-│   └── tester.py            # Tester：加载最佳 Checkpoint 并执行测试循环
+├── train_test/                  # 训练与测试引擎
+│   ├── trainer.py               # Trainer：封装 Lightning Trainer（单进程）、DataLoader 与 val_mse Checkpoint
+│   └── tester.py                # Tester：加载 model/epoch*.ckpt 执行测试循环
 │
-├── utils/                   # 工具库
-│   ├── __init__.py          # 统一导出接口
-│   ├── cfg.py               # Logger：实验配置记录与训练/测试日志的格式化输出
-│   ├── cfg_up.py            # config_update：运行时动态合并配置参数
-│   ├── log.py               # train_config：GPU 显存管理器（防止 OOM）& save_loger
-│   ├── metrics.py           # Recorder 旧版（基于 batch 累积）
-│   ├── metrics_v2.py        # Recorder 新版（基于 sum/count 累加器，支持多卡 all_reduce）
-│   └── std_method.py        # Z_Score / Z_Score_SD：数据标准化方法实现
+├── utils/                       # 工具库
+│   ├── cfg_up.py                # config_update：运行时配置叠加
+│   ├── metrics_v2.py            # Recorder：物理量纲 MAE/MSE/RMSE 与多阈值 CSI/POD/FAR/HSS
+│   ├── std_method.py            # Z_Score / Z_Score_SD：分块 memmap 友好标准化实现
+│   ├── plot_metrics.py          # 根据 metrics.json 批量导出训练/验证指标曲线到 TPro/
+│   ├── log.py                   # train_config：GPU 显存预占守卫（由 -sc 启用）
+│   └── cfg.py                   # Logger：表格日志格式化工具
 │
-├── origin/                  # 引用的外部研究代码
-│   └── conditional-flow-matching/  # Conditional Flow Matching 实现
-│
-├── work_dirs/               # ★ 实验输出目录（每个实验一个子目录）
-│   └── <experiment_name>/   # 由 --ex_name 指定
-│       ├── obj_config.json  # 实验完整配置快照
-│       ├── log.txt          # 训练日志（含指标表格）
-│       ├── model/           # Checkpoint 文件
-│       ├── process/         # 训练/验证指标 JSON
-│       ├── outputs/         # 测试预测结果 (.npy)
-│       └── vis/             # 可视化输出（可选）
-│
-└── dataset/                 # 外部数据目录
-    └── data.txt             # 数据来源与目录路径说明
+├── .agents/skills/multi-stl/    # 面向 AI Coding Agent 的项目渐进式知识 Skill
+├── origin/                      # 外部参考代码（已 gitignore，运行时禁止 import）
+└── work_dirs/                   # ★ 实验产物根目录（按 --ex_name 隔离）
+    └── <ex_name>/
+        ├── obj_config.json      # 实验完整配置快照（含 std_params）
+        ├── metrics.json         # 每轮训练/验证 loss、lr 与物理量指标
+        ├── result.json          # 测试集最终指标
+        ├── model/               # 最佳 epoch*.ckpt（按 val_mse）与 last.ckpt
+        ├── outputs/             # 测试抽样预测（out_data.npy / out_label.json）
+        ├── vis/                 # visualization.py 输出图像/GIF
+        └── TPro/                # utils/plot_metrics.py 输出指标曲线
 ```
 
 ## 快速开始
@@ -106,28 +90,23 @@ Multi-STL/
 - Python ≥ 3.8
 - PyTorch ≥ 2.0
 - Lightning ≥ 2.0
-- NumPy, tqdm
+- NumPy, xarray, timm, diffusers, tqdm, matplotlib（部分前沿模型需 `torchode` / `pot` 等）
 
-### 最简训练
-
-```bash
-# 使用默认模型 (gSTA) + WeatherBench 数据集训练
-python main.py --train -ex my_exp
-```
-
-### 切换模型
+### 最简训练与测试
 
 ```bash
-python main.py --train -ex msradar_exp -mod msradar          # MS-RadarFormer
-python main.py --train -ex stpanet_exp -mod stpanet          # STPANet
-python main.py --train -ex convlstm_exp -mod convlstm        # ConvLSTM
-python main.py --train -ex tau_exp -mod tau                  # TAU
-```
+# 1. 单卡训练（默认 gsta + weatherbench + test 配置）
+python main.py --train -ex my_exp --gpus 0
 
-### 切换数据集
+# 2. 切换模型与数据配置
+python main.py --train -ex gsta_w3m -mod gsta -ds weatherbench -dc wind_3m -b 4 -e 200 --gpus 0 --num_workers 0
 
-```bash
-python main.py --train -ex sd_exp -ds SDweather -mod gsta    # 使用 SDweather 数据集
+# 3. 测试（自动读取 work_dirs/gsta_w3m/obj_config.json 与最优 ckpt）
+python main.py --test -ex gsta_w3m -b 4 --gpus 0 --num_workers 0 --save
+
+# 4. 可视化预测对比与训练曲线
+python visualization.py -ex gsta_w3m --contrast
+python utils/plot_metrics.py -ex gsta_w3m
 ```
 
 ## 使用说明
@@ -136,279 +115,268 @@ python main.py --train -ex sd_exp -ds SDweather -mod gsta    # 使用 SDweather 
 
 ```bash
 python main.py --train \
-    -ex <实验名称> \           # 必填，实验标识
-    -mod <模型名> \            # 可选，默认 gsta，见“已集成的模型”表
-    -ds <数据集> \             # 可选，默认 weatherbench (SDweather)
-    -b <批次大小> \            # 可选，默认 32
-    -e <训练轮数> \            # 可选，默认 200
-    -dc <数据配置> \           # 可选，数据集预定义配置名
-    -mc <模型配置> \           # 可选，模型预定义配置名
-    -sty <训练策略> \          # 可选，默认 auto (ddp | fsdp | deepspeed_stage_2 | ...)
-    --precision 16-mixed \     # 可选，默认 32-true (bf16-mixed)
-    --num_workers 4 \          # 可选，DataLoader 线程数
-    --seed 42 \                # 可选，随机种子
-    -sc                        # 可选，保存配置文件副本到实验目录
+    -ex <实验名称> \            # 输出到 work_dirs/<实验名称>/，重名会交互询问是否替换
+    -mod <模型键> \             # 默认 gsta，完整列表见「已集成的模型」
+    -ds <数据集> \              # weatherbench（默认）或 SDweather
+    -dc <数据配置> \            # 默认 test，对应 dataset/*/configs/<dc>.json
+    -mc <模型配置> \            # 可选，供支持多配置或分段训练的模型使用
+    -ts <训练阶段> \            # 默认 Stage1，供多阶段模型路由（Stage1 / Stage2 / Stage3）
+    -b <批次大小> \             # 默认 32
+    -e <训练轮数> \             # 默认 200
+    --gpus "0" \                # 物理 GPU ID（"0" / "0,1" / "0,3" / "2,1" / "all"；None 为 CPU）
+    -lp 0 \                     # 层分配策略编号：0 为单卡（默认），1+ 读模型目录 layer_p.json
+    --precision 32-true \       # 32-true（默认）/ 16-mixed / bf16-mixed
+    --accumulate_grad_batches 1 \
+    --num_workers 0 \           # mmap 数据建议设为 0
+    --data_dir /scratch/mingze/data \
+    --seed 42
 ```
 
-> **注意**：训练前会检测实验目录是否已存在。若存在，会提示是否覆盖。若需要续训，请在模型代码中配置 `ckpt_path` 参数。
+> **注意**：`-sc` / `--save_config` 不是保存配置快照（`obj_config.json` 每次训练都会自动保存），而是启用 `utils/log.py` 中的 GPU 显存占卡器；其默认 `manual` 模式会阻塞等待终端输入 `go`。
 
 ### 测试
 
 ```bash
-python main.py --test \
-    -ex <已完成训练的实验名> \   # 必填
-    -b <批次大小> \             # 可选，覆盖训练时的 batch_size
-    --save                      # 可选，保存模型预测输出 (.npy)
+python main.py --test -ex <已完成训练的实验名> -b 4 --gpus "0" -lp 0 --num_workers 0 --save
 ```
 
-测试模式会从 `work_dirs/<ex_name>/model/` 目录加载最佳 Checkpoint（按 `val_loss` 最低筛选），并计算 MAE / MSE / RMSE 等评估指标。
+- 测试模式从 `work_dirs/<ex_name>/obj_config.json` 重建训练时的完整配置，仅用 CLI 覆盖 `batch_size`、`accelerator`、`gpus`、`gpu_count`、`layer_parallel`（`test2` 额外透传 `prework`/`work_dirs`/`obj_dir`/`data_dir`）。
+- 自动加载 `work_dirs/<ex_name>/model/` 下以 `epoch` 开头的最佳 Checkpoint，并将物理量纲评估指标写入 `result.json`；开启 `--save` 时按 `save_interval` 抽样写出 `outputs/out_data.npy` 与 `outputs/out_label.json`。
 
-### 多卡训练
+### 多卡层分配（LayerParallel）
 
-```bash
-# 使用全部 GPU（自动 DDP）
-python main.py --train -ex multi_gpu -mod gsta --device all
+当单卡显存不足（如高分辨率 `128×256`）时，可使用内置在 `models/Model_system.py` 中的 `LayerParallel`，在单进程内把模型不同子层切分到多张 GPU：
 
-# 指定 GPU 并显式声明 DDP 策略
-CUDA_VISIBLE_DEVICES=0,1,2,3 python main.py --train -ex multi_gpu -mod gsta -sty ddp
+1. **统一配置位置**：每个具体模型目录（或多阶段模型的具体阶段目录，如 `models/test2/Stage1/`）下放置唯一的 `layer_p.json`。
+2. **策略编号（`-lp` / `--layer_parallel`）**：
+   - `"0"`（默认）：单卡模式，所有层统一留在主卡（模型目录尚无 `layer_p.json` 也可正常运行）；
+   - `"1"`, `"2"`, ...：多卡层分配策略，读取对应编号的 `rules`。
+3. **1-based 分配编号自适应物理卡**：
+   - 规则中只写抽象的分配编号 `slot`（从 `1` 开始），运行时按 `--gpus` 传入的物理卡顺序自动绑定：
+     - `--gpus "0,3" -lp 1` → 分配编号 `1` 落到物理卡 `0`（进程内 `cuda:0`），`2` 落到物理卡 `3`（进程内 `cuda:1`）；
+     - `--gpus "2,1" -lp 1` → 分配编号 `1` 落到物理卡 `2`（进程内 `cuda:0`），`2` 落到物理卡 `1`（进程内 `cuda:1`）。
+   - `module` 支持精确路径（如 `"enc"`、`"dec"`）以及 `nn.Sequential` / `nn.ModuleList` 切片语法（如 `"hid.enc[0:4]"`、`"hid.enc[4:8]"`），无需拆分模型结构、100% 兼容已有 Checkpoint。
+4. **单卡防呆交互**：若当前仅检测到单卡或 CPU 却传了 `-lp 1+`，训练与测试都会暂停提示——按 **回车** 忽略 `-lp` 全部落单卡继续，输入 **`n`** 直接报错停止。
 
-# FSDP（大模型适用）
-python main.py --train -ex fsdp_exp -mod stpanet --device all -sty fsdp
+以试点示例 `models/SimVP_gSTA/layer_p.json` 为例：
 
-# DeepSpeed Stage 2
-python main.py --train -ex ds_exp -mod msradar --device all -sty deepspeed_stage_2
+```json
+{
+    "0": {
+        "description": "单卡模式：所有层统一留在主卡",
+        "mode": "single"
+    },
+    "1": {
+        "description": "2卡层分配示例",
+        "default_slot": 1,
+        "rules": [
+            {"module": "enc", "slot": 1},
+            {"module": "hid.enc[0:4]", "slot": 1},
+            {"module": "hid.enc[4:8]", "slot": 2},
+            {"module": "dec", "slot": 1}
+        ]
+    },
+    "2": {
+        "description": "3卡层分配示例",
+        "default_slot": 1,
+        "rules": [
+            {"module": "enc", "slot": 1},
+            {"module": "hid.enc[0:3]", "slot": 1},
+            {"module": "hid.enc[3:6]", "slot": 2},
+            {"module": "hid.enc[6:8]", "slot": 3},
+            {"module": "dec", "slot": 1}
+        ]
+    }
+}
 ```
 
-多卡模式下，框架会自动：
-- 将 `batch_size` 按 GPU 数量均分到每张卡
-- 使用 `all_reduce` 汇总所有 rank 的 loss 和指标
-- 只在 rank 0 输出日志和保存 Checkpoint
-
-### 可视化
+运行示例：
 
 ```bash
-# 仅看预测结果
-python visualization.py -ex <实验名>
+# 2 卡分层训练（0卡 + 1卡；换 "0,3" 或 "2,1" 无需改 json）
+python main.py --train -ex gsta_w3m -mod gsta -ds weatherbench -dc wind_3m -b 4 -e 200 --gpus "0,1" -lp 1 --precision 32-true --num_workers 0
 
-# 预测 vs 真实值对比
-python visualization.py -ex <实验名> --contrast
+# 2 卡分层测试
+python main.py --test -ex gsta_w3m -b 4 --gpus "2,1" -lp 1 --num_workers 0 --save
+```
 
-# 只看输入数据
-python visualization.py -ex <实验名> --input
+### 可视化与曲线绘制
 
-# 生成 GIF 动画
-python visualization.py -ex <实验名> --gif
+```bash
+# 预测结果可视化（需先执行 --test --save）
+python visualization.py -ex <实验名>                # 仅看预测
+python visualization.py -ex <实验名> --contrast     # 预测 vs 真值对比
+python visualization.py -ex <实验名> --input        # 仅看输入序列
+python visualization.py -ex <实验名> --gif          # 导出 GIF 动画
+python visualization.py -ex <实验名> -pd ./my_vis   # 指定输出目录
 
-# 指定输出目录
-python visualization.py -ex <实验名> -pd ./my_vis_output
+# 训练/验证指标曲线（读取 metrics.json，输出到 work_dirs/<实验名>/TPro/）
+python utils/plot_metrics.py -ex <实验名>
 ```
 
 ## 核心架构
 
-### 训练流程
+### 训练与评估流程
 
-```
+```text
 main.py
-  │
-  ├─[args parse]────────────────────────→ configs (argparse.Namespace)
-  │
-  ├─[Dataset_Instrument.load_dataset]───→ train_dataset / valid_dataset
-  │   │  根据 --dataset 选择数据加载器
-  │   │  根据 --data_config 注入数据集参数（total_seq, img_size, in/out_category...）
-  │   └─────────────────────────────────→ configs 被动态更新
-  │
-  ├─[Model_Instrument.load_model]───────→ Model 类
-  │   │  根据 --load_model 选择模型
-  │   │  根据 --model_config 注入模型参数
-  │   └─────────────────────────────────→ configs 被进一步更新
-  │
-  ├─[Trainer.__init__]──────────────────→ Model 实例化 + DataLoader 构建
-  │   │  DataLoader 自动处理 batch_size 分配 / num_workers / pin_memory
-  │   │  ModelCheckpoint 监控 val_loss
-  │   └─────────────────────────────────→ Lightning Trainer 创建
-  │
-  └─[Trainer.train]─────────────────────→ trainer.fit(model, train_data, val_data)
-      │
-      └─ Per Epoch ──→ System.training_step   → on_train_batch_end (累计 loss)
-                    → System.validation_step → on_validation_batch_end (累计指标)
-                    → on_validation_epoch_end → all_reduce 汇总 → Recorder 输出
+  ├─ 解析 CLI 参数，并在 import torch 之前设置 CUDA_VISIBLE_DEVICES
+  ├─ Dataset_Instrument.load_dataset()  → 加载 train/valid mmap 数据并注入数据配置 JSON
+  ├─ Model_Instrument.load_model()      → 加载模型类（按 -mod / -ts）并注入模型配置
+  ├─ 保存完整配置快照 work_dirs/<ex_name>/obj_config.json
+  └─ Trainer.train() → Lightning trainer.fit()
+       ├─ on_fit_start          → LayerParallel.apply()（按 -lp 与 layer_p.json 分配子层与 hooks）
+       ├─ training_step         → 模型前向与 loss，on_train_batch_end 按 batch_size 加权累计
+       ├─ validation_step       → 返回预测与标签，反标准化回物理量纲送入 Recorder
+       ├─ on_validation_epoch_end → 计算物理量指标并上报 val_mse，ModelCheckpoint 按最小 val_mse 保存最优 ckpt
+       └─ on_train_epoch_end    → 写入本轮训练/验证完整记录到 metrics.json
 ```
 
-### Model-System 双层架构
+### 配置三层叠加
 
-```
-LightningModule (PyTorch Lightning)
-    │
-    └── System (models/Model_system.py)    ← 基类：定义训练/验证/测试标准流程
-         │  ├── training_step / validation_step   → 子类实现具体前向计算
-         │  ├── on_*_epoch_end                    → 分布式 loss 聚合 + 指标统计
-         │  ├── Recorder                           → 指标累积与 JSON 持久化
-         │  └── Load_Standardizer                  → 数据标准化/反标准化
-         │
-         └── Model (models/*/Model.py)      ← 具体模型：重写 forward / get_model / configure_optimizers
-              │  ├── get_model()             → 返回神经网络实例
-              │  ├── forward(batch_x)        → 前向推理（含滚动预测逻辑）
-              │  └── configure_optimizers()  → 优化器 + 学习率调度
-```
+通过 `utils.cfg_up.config_update()` 按顺序合并，后层覆盖前层：
 
-### 配置合并机制
+1. **CLI 参数默认值**（`main.py`）
+2. **数据集配置 JSON**（`dataset/*/configs/<dc>.json`）
+3. **模型 / 阶段配置类**（`models/*/config.py`）
 
-配置通过三层叠加，后层覆盖前层：
+### 张量与指标约定
 
-1. **CLI 默认值**（`main.py` 中的 `argparse` 默认值）
-2. **数据集配置**（`dataset/*/configs/` 中的预定义字典）—— 由 `Dataset_Instrument` 注入
-3. **模型配置**（模型目录中的 `*_Config` 类）—— 由 `Model_Instrument` 注入
-
-所有操作通过 `utils.cfg_up.config_update()` 执行，本质是对 `argparse.Namespace` 做动态 `setattr`。
-
-### 分布式指标统计
-
-多卡训练时，每个 rank 在 `on_validation_batch_end` 中本地累加 sum/count。epoch 结束时：
-
-```
-rank0: loss_sum=10, count=5
-rank1: loss_sum=8,  count=3
-      ↓ all_reduce(SUM)
-total: loss_sum=18, count=8  →  avg = 18/8 = 2.25
-```
-
-此方式避免了 `sync_dist=True` 可能引发的 NCCL collective 错序和死锁问题。
+- 全框架统一 5D 张量 `[B, T, C, H, W]`，输出变量需在 `in_category` 中连续相邻排列（由 `label_idx` 切片提取）。
+- 数据配置中的 `metrics` **必须包含 `"mse"`**，用于 `val_mse` 物理量 Checkpoint 挑选；包含 `"cvm"` 时按 `threshold` 计算多阈值 `csi` / `pod` / `far` / `hss`。
 
 ## 已集成的模型
 
-| 模型 | 命令行参数 | System 适配 | 简介 |
-|------|-----------|------------|------|
-| **SimVP_gSTA** | `-mod gsta` | ✓ | 基于 Transformer 的视频预测，默认模型 |
-| **MSRadar** | `-mod msradar` | ✓ | MS-RadarFormer，面向雷达数据的专用架构 |
-| **STPANet** | `-mod stpanet` | ✓ | 时空渐进注意力网络 |
-| TAU | `-mod tau` | ✓ | 时间注意力单元 |
-| SwinLSTM | `-mod swinlstm` | ✓ | Swin Transformer + LSTM |
-| ConvLSTM | `-mod convlstm` | ✓ | 卷积 LSTM 基线 |
-| E3DLSTM | `-mod e3dlstm` | ✓ | 3D 卷积 LSTM（Eidetic） |
-| PredRNN | `-mod predrnn` | ✓ | 预测 RNN 原版 |
-| PredRNNv2 | `-mod predrnnv2` | ✓ | 预测 RNN 第二版 |
-| PredRNN++ | `-mod predrnnpp` | ✓ | 带梯度高速网络的预测 RNN |
-| MAU | `-mod mau` | ✓ | 运动感知单元 |
-| MIM | `-mod mim` | ✓ | 记忆交互模块 |
-| MMVP | `-mod mmvp` | ✓ | 多模态视频预测 |
-| PhyDNet | `-mod phydnet` | ✓ | 物理约束网络 |
-| PoolFormer | `-mod poolformer` | ✓ | PoolFormer（含 gSTA 变体） |
-| SimVP_IncepU | `-mod simvp_incepu` | ✓ | SimVP + InceptionU |
-| PreDiff | `-mod prediff` | ✓ | 预训练扩散模型 |
+`Instrument/models.py` 共注册 **33 个模型键**，全部适配 `System` 基类：
 
-> 标记 ✓ 的模型均已适配 System 架构（`models/Model_system.py`），可通过 `-mod` 命令行参数切换。
+### 1. 经典确定性时空基线（16 个）
+
+| 模型 | `-mod` 参数 | 简介 |
+|---|---|---|
+| **SimVP_gSTA** | `gsta` | 默认模型，大核空间门控注意力视频预测（含 `layer_p.json` 多卡分层示例） |
+| **SimVP_IncepU** | `simvp_incepu` | SimVP + InceptionU |
+| **MSRadar** | `msradar` | MS-RadarFormer，面向雷达/气象数据的时空 Transformer |
+| **STPANet** | `stpanet` | 时空渐进注意力网络 |
+| **TAU** | `tau` | 时间注意力单元（Temporal Attention Unit） |
+| **PoolFormer** | `poolformer` | MetaFormer / PoolFormer 时空变体 |
+| **MMVP** | `mmvp` | 多模态视频预测网络 |
+| **SwinLSTM** | `swinlstm` | Swin Transformer + LSTM 混合架构 |
+| **ConvLSTM** | `convlstm` | 卷积 LSTM 基线 |
+| **E3DLSTM** | `e3dlstm` | 3D 卷积 Eidetic LSTM |
+| **PredRNN** | `predrnn` | 时空记忆循环网络原版 |
+| **PredRNNv2** | `predrnnv2` | PredRNN 第二版（含解耦损失） |
+| **PredRNN++** | `predrnnpp` | PredRNN++（含梯度高速网络） |
+| **MAU** | `mau` | 运动感知单元（Motion-Aware Unit） |
+| **MIM** | `mim` | 记忆交互模块（Memory In Memory） |
+| **PhyDNet** | `phydnet` | 物理偏微分约束解耦网络 |
+
+### 2. 流匹配、漂移与单阶段/残差扩散模型（8 个）
+
+| 模型 | `-mod` 参数 | 简介 |
+|---|---|---|
+| **GVBF** | `gvbf` | 支持 `flow` / `biflow` / `condiff` 模式（`-mc` 选择），基于 U-Net + `torchode` |
+| **SBFlow** | `sbflow` | Schrödinger Bridge Flow，支持 Sinkhorn OT 耦合（`-mc default` / `ot`） |
+| **Drift** | `drift` | 多候选增量 + 正负样本记忆库特征漂移模型 |
+| **PreDiff** | `prediff` | Cuboid Transformer 扩散模型（支持可选冻结 diffusers VAE） |
+| **CEF** | `cef` | Continuous Ensemble Forecasting（EDM + Song U-Net 连续时效集合预报） |
+| **WIND** | `wind` | 3D RoPE U-ViT 联合视频扩散与掩码补全预报 |
+| **DiffCast** | `diffcast` | 冻结确定性骨干（`gsta` / `simvp_incepu`）+ 片段残差扩散 |
+| **DiffWind** | `diffwind` | 冻结确定性骨干 + 10m 风速误差扩散集合预报 |
+
+### 3. 多阶段独立训练模型（9 个，配合 `-ts Stage1/Stage2/Stage3`）
+
+| 模型 | `-mod` 参数 | 阶段划分简介 |
+|---|---|---|
+| **FlowCast** | `flowcast` | Stage1 KL-VAE + PatchGAN → Stage2 潜空间 Cuboid CFM（支持集合 CRPS/FSS） |
+| **CasCast** | `cascast` | Stage1 骨干 → Stage2 逐帧 VAE → Stage3 级联潜扩散 |
+| **DuoCast** | `duocast` | Stage1 骨干 → Stage2 傅里叶低频扩散 → Stage3 频段分离高频潜扩散 |
+| **SSLDM-ISI** | `ssldm_isi` / `sisldm_isi` | Stage1 强度与结构监督 VAE → Stage2 潜空间速度扩散 |
+| **Weather-RF** | `weather_rf` / `weather-rf` | Stage1 FREUD 流编解码 → Stage2 潜空间掩码流匹配 |
+| **ArchesWeatherGen** | `archesweathergen` | Stage1 地球窗口 Transformer 增量预报 → Stage2 流匹配残差生成 |
+| **LaDCast** | `ladcast` | Stage1 球面卷积 DCAE → Stage2 GeoRoPE 双流 EDM 潜扩散 |
+| **TianXing-S2S** | `tianxing_s2s` | Stage1 81 通道 VQ 编解码 → Stage2 大气/边界双流耦合潜扩散（含日历条件） |
+| **Test2** | `test2` | 多阶段独立工程训练与冻结复用标准参考实现（详见 `models/test2/README.md`） |
+
+> 新增或迁移模型请遵守 `models/MIGRATION_GUIDE.md` 规范，迁移后可运行 `python -m pytest models/tests/ -q` 进行契约检查。
 
 ## 数据集
 
-### SDweather（站点观测数据）
+两个数据集加载器均在首次读取时自动将原始数据构建为 `/dev/shm` 下的 `float32` `.npy` memmap 缓存（带 `fcntl` 文件锁），后续训练直接零拷贝只读加载。数据目录结构参考 `dataset/data.txt`，默认根目录为 `/scratch/mingze/data`（可用 `--data_dir` 覆盖）。
 
-中国区域气象站点观测数据，包含降水、温度、风场等通道。数据存储为 `.npy` 格式。
+### WeatherBench（`-ds weatherbench`）
 
-```bash
-python main.py --train -ex sd_exp -ds SDweather -mod gsta
-```
+全球逐小时再分析网格数据，支持 `5.625°`（`32×64`）、`2.8125°`（`64×128`）、`1.40625°`（`128×256`）三种分辨率；支持 `tp`、`tcc`、`t2m`、`z500`、`t850`、`u10`/`v10`、`orography`、`lsm` 及由 `u10`/`v10` 合成并分段阵风增强的 `w10`。
 
-预定义配置：
-- `config1` ~ `config5`：不同的输入/输出通道组合和时空窗口配置
+预定义配置（`dataset/WeatherBench/configs/*.json`）：
+- 风速系列：`wind_1s`、`wind_1m`、`wind_3s`、`wind_3m`
+- 降水系列：`tp_1s`、`tp_2s`、`tp_3s`、`prediff`
+- 单要素 / 多要素 / 冒烟：`t2m_single`、`tcc_single`、`cef`、`test`
 
-### WeatherBench（气象基准数据）
+### SDweather（`-ds SDweather`）
 
-全球气象再分析/预报数据集，支持风速、位势高度、温度等变量的预测。
+中国山东区域 10 分钟分辨率多源气象格点（支持 `CW`、`CR`、`CP`、`CL` 及静态地形 `CT`，支持经纬度 `region` 裁剪与跨日连续片段拼接）。
 
-```bash
-python main.py --train -ex wb_exp -ds weatherbench -mod gsta
-```
-
-预定义配置：
-- `test`：基础配置
-- `config1` ~ `config3`：不同的变量组合和预测时长
-
-### 数据目录配置
-
-数据默认从 `/shares/weather/Split_Data` 加载，可通过 `--data_dir` 覆盖。各数据集子目录结构请参考 `dataset/data.txt`。
+预定义配置（`dataset/SDweather/configs/*.json`）：`config1`、`config2`、`config3`、`wind`。
 
 ## 配置说明
 
-### 常用命令行参数
+### 常用命令行参数（`main.py`）
 
 | 参数 | 简写 | 默认值 | 说明 |
-|------|------|--------|------|
-| `--ex_name` | `-ex` | `test` | 实验名称，输出到 `work_dirs/<名称>/` |
-| `--load_model` | `-mod` | `gsta` | 模型选择 |
-| `--dataset` | `-ds` | `weatherbench` | 数据集选择 |
-| `--train` | | `False` | 训练模式 |
-| `--test` | | `False` | 测试模式 |
-| `--retrain` | | `False` | 续训模式 |
+|---|---|---|---|
+| `--ex_name` | `-ex` | `test` | 实验名称，输出至 `work_dirs/<名称>/` |
+| `--load_model` | `-mod` | `gsta` | 模型注册键 |
+| `--dataset` | `-ds` | `weatherbench` | 数据集（`weatherbench` / `SDweather`） |
+| `--train` / `--test` | | `False` | 训练模式 / 测试模式（可同时开启） |
 | `--batch_size` | `-b` | `32` | 批次大小 |
 | `--epoch` | `-e` | `200` | 训练轮数 |
-| `--device` | | `all` | GPU ID（`all`/`0,1`/`cpu`） |
+| `--gpus` | | `None` | 物理 GPU ID（如 `"0"`、`"0,1"`、`"0,3"`、`"2,1"`、`"all"`；`None` 用 CPU） |
+| `--layer_parallel` | `-lp` | `"0"` | 层分配策略编号：`"0"` 单卡，`"1"`+ 读模型目录 `layer_p.json` |
+| `--precision` | | `32-true` | 训练精度（`32-true` / `16-mixed` / `bf16-mixed`） |
+| `--accumulate_grad_batches` | | `1` | 梯度累积步数 |
+| `--data_config` | `-dc` | `test` | 数据集配置 JSON 名称 |
+| `--model_config` | `-mc` | `None` | 模型配置名或配置路径 |
+| `--train_stage` | `-ts` | `Stage1` | 多阶段模型的阶段名（如 `Stage1` / `Stage2` / `Stage3`） |
+| `--prework` | | `manual` | 来源工程确认模式（`manual` / `default`，供 `test2` 等使用） |
+| `--data_dir` | | `/scratch/mingze/data` | 数据根目录 |
+| `--work_dirs` | `-wd` | `work_dirs` | 实验输出根目录 |
+| `--num_workers` | | `1` | DataLoader worker 数量（mmap 数据建议设为 `0`） |
 | `--seed` | | `42` | 随机种子 |
-| `--strategy` | `-sty` | `auto` | Lightning 训练策略 |
-| `--precision` | | `32-true` | 训练精度（`16-mixed`/`bf16-mixed`） |
-| `--data_config` | `-dc` | 数据集默认 | 数据集预定义配置名 |
-| `--data_dir` | | `/shares/weather/Split_Data` | 数据根目录 |
-| `--save` | | `False` | 测试时保存预测输出 |
-| `--save_config` | `-sc` | `False` | 保存配置文件副本 |
-| `--prework` | | `None` | 预训练工程名（多段训练，见「多段训练」章节） |
+| `--save` | | `False` | 测试时按 `save_interval` 抽样保存预测输出 |
+| `--save_config` | `-sc` | `False` | 启用 GPU 占卡器（配合 `--save_mode manual\|auto`） |
 
 ### 动态配置键
 
-以下参数由数据集/模型配置注入到 `configs` 对象中：
-
 | 参数 | 来源 | 说明 |
-|------|------|------|
+|---|---|---|
 | `total_seq` | 数据集 | `[输入帧数, 输出帧数]`，如 `[12, 12]` |
-| `img_size` | 数据集 | 空间尺寸 `(H, W)` |
-| `in_category` | 数据集 | 输入变量列表，如 `["tp", "t2m"]` |
-| `out_category` | 数据集 | 输出变量列表 |
-| `label_idx` | 数据集 | 输出通道在 `in_category` 中的起始/结束索引 |
-| `test_seq` | 数据集 | 测试时输出的帧数 |
-| `threshold` | 数据集 | 分类指标（CSI/POD/FAR/HSS）的阈值列表 |
-| `metrics` | 数据集 | 评价指标列表 |
-| `std_method` | 数据集 | 标准化方法（`z_score`/`z_score_sd`/`None`） |
-| `std_params` | 数据集 | 运行时计算的标准化参数（mean/std） |
+| `test_seq` | 数据集 | 测试时预测输出帧数 |
+| `img_size` | 数据集 | 空间网格尺寸 `[H, W]` |
+| `in_category` / `out_category` | 数据集 | 输入 / 输出变量列表 |
+| `label_idx` | 数据集 | 输出通道在输入通道中的连续切片区间 `[start, end]` |
+| `metrics` / `threshold` | 数据集 | 评估指标（须含 `mse`）与分类指标阈值列表 |
+| `std_method` / `std_params` | 数据集 | 标准化方法（`z_score` / `z_score_sd`）与训练集拟合的均值/方差 |
 
-## 多段训练（预训练 → 冻结 → 接入新模型）
+## 多阶段独立训练
 
-适用场景：先独立训练一个模型（阶段1，保存为独立工程目录），再以它为预训练骨干，**冻结其参数、只训练新增模块**（阶段2）。试验模型为 `models/test2/`（两三层卷积占位网络，用于调试多段训练机制，注册键 `test2`）；机制与具体模型解耦，可照此接入真实骨干。
+适用场景：先独立训练 Stage1（确定性骨干或自编码器），再冻结其最佳权重接入 Stage2 / Stage3（扩散、流匹配或精修网络）。
 
-### 工作方式
-
-- 阶段2模型在 `get_model()` 中读取 `work_dirs/<prework>/obj_config.json`（阶段1保存的完整配置快照），用其中的超参（`load_model`、`in_category`、`total_seq`、`img_size`、`t2_hid` 等）**重建预训练时的骨干**，保证结构与权重一致；
-- 从 `work_dirs/<prework>/model/` 解析 checkpoint 并加载：`best`（文件名内嵌 val_mse 最小，即 `epoch...-val_mse....ckpt`）或 `last`（`last.ckpt`）；自动剥离 Lightning ckpt 的 `model.` 属性前缀，兼容裸 state_dict；
-- **前置判定**：加载时打印匹配/缺失/形状不匹配统计；可载入键数为 0（ckpt 与模型对不上）直接报错；
-- 两种训练由 `-mc` 区分：`default`（config1，整体从头训练）/ `ft`（config2，冻结 prework 骨干、只训新模块）；
-- 每段训练各自保存独立工程目录，阶段2的 `obj_config.json` 记录 `prework` 来源（溯源）；
-- 优化器只收录可训练参数（`trainable_parameters`），冻结骨干不进优化器；冻结骨干在训练中保持 eval。
-
-### 用法
+- **参考原型 `test2`**（完整设计规范见 `models/test2/README.md`）：
+  - 每个阶段拥有独立 `Model(System)`、纯网络、优化器与 `work_dirs/<ex_name>/` 工程目录；
+  - `ModelLoader` 从来源工程 `obj_config.json` 重建纯网络，严格加载唯一 `epoch*.ckpt` 并锁定冻结与 `eval()`；
+  - 通过 `external_state_prefixes` 隔离 checkpoint 归属（保存时剔除冻结来源权重，恢复时自动从来源工程补齐）；
+  - 来源工程名通过 `models/test2/Configs/Model_default.json` 与 `--prework manual|default` 确认。
+- **生产共享加载器 `models/stage_sources.py`**：
+  - 供 `FlowCast`、`CasCast`、`DuoCast`、`DiffCast`、`DiffWind`、`SSLDM_ISI`、`WeatherRF`、`ArchesWeatherGen`、`LaDCast`、`TianXingS2S` 复用，在加载前后对来源 `obj_config.json` 和唯一 `epoch*.ckpt` 做变量/网格/标准化一致性校验与 SHA-256 摘要校验。
 
 ```bash
-# 阶段1：小卷积模型从头训练（几轮即可验证机制）
-python main.py --train -ex t2_s1 -mod test2 -ds weatherbench -dc wind_3s -mc default -gpus 0 -e 2
-
-# 阶段2：--prework 指向阶段1工程，重建骨干、加载权重、冻结，只训精修头
-python main.py --train -ex t2_s2 -mod test2 -dc wind_3s -mc ft -prework t2_s1 -gpus 0 -e 2
-
-# 测试（现有流程不变）
-python main.py --test -ex t2_s2 -b 8 --save
+# Test2 两阶段示例
+python main.py --train -mod test2 -ts Stage1 -mc config_1 -ex t2_stage1 -ds weatherbench -dc test -e 5 -b 1 --gpus 0 --num_workers 0
+python main.py --train -mod test2 -ts Stage2 -mc config_1 -ex t2_stage2 -ds weatherbench -dc test -e 5 -b 1 --gpus 0 --num_workers 0 --prework manual
+python main.py --test -ex t2_stage2 -b 1 --gpus 0 --num_workers 0 --prework default
 ```
 
-### config2（`-mc ft`）注入的键
-
-| 键 | 默认 | 说明 |
-|----|------|------|
-| `freeze_pretrained` | `True` | 加载后冻结骨干 |
-| `pretrained_choice` | `best` | `best` / `last` |
-| `pretrained_strict` | `False` | `True` 时任何键不匹配/缺失直接报错 |
-| `t2_hid` / `t2_head_hid` / `t2_kernel` | 8 / 8 / 3 | 骨干与精修头的宽度、卷积核（试验超参） |
-
-### 注意事项与扩展
-
-- 冻结 + 多卡 DDP 需 `-sty ddp_find_unused_parameters_true`（冻结参数不产生梯度）。
-- 阶段2数据配置的输入变量需与预训练一致（骨干按 prework 配置重建，其输入通道固定）；不一致会在前置判定中报形状不匹配。
-- 接入其它预训练骨干：在 `models/test2/model.py` 的 `_BACKBONE_BUILDERS` 注册构建函数，例如 `"gsta": lambda cfg: gSTA_Model(cfg)`。
-- 本机/集群可运行 `python -m models.test2.model` 做机制自检（不依赖数据集：前向形状、冻结无梯度、head 有梯度、伪造 prework 加载）。
+各前沿模型的详细阶段训练与集合评估说明，请直接查阅对应目录下的 `models/<ModelName>/README.md`。
 
 ## 许可证
 

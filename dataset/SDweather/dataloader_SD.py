@@ -537,9 +537,7 @@ class SD_Dataloader(Dataset):
 
     def _init_standardizer(self, compute_standardizer):
         if compute_standardizer:
-            data = torch.from_numpy(np.array(self._open_data()))
-            self.standardizer.cal_params(data, self.configs.label_idx)
-            del data
+            self.standardizer.cal_params(self._open_data(), self.configs.label_idx)
         else:
             self.standardizer.data_params()
 

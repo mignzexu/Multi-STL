@@ -4,20 +4,52 @@ import numpy as np
 
 
 
-class None_std:
+class None_std(nn.Module):
     def __init__(self, configs):
+        super().__init__()
         self.configs = configs
 
-    def cal_params(self, data):
-        pass
+    def cal_params(self, data, label_idx):
+        if data.ndim != 4:
+            raise ValueError(f"data 应该是 [T, C, H, W]，但得到 shape={data.shape}")
+        channels = int(data.shape[1])
+        self.data_mean = torch.zeros((1, channels, 1, 1), dtype=torch.float32)
+        self.data_std = torch.ones((1, channels, 1, 1), dtype=torch.float32)
+        self.metric_mean = self.data_mean[:, label_idx[0]:label_idx[1], :, :].unsqueeze(0)
+        self.metric_std = self.data_std[:, label_idx[0]:label_idx[1], :, :].unsqueeze(0)
+        self.configs.std_params = {
+            "dataset": {
+                "mean": self.data_mean.tolist(),
+                "std": self.data_std.tolist(),
+            },
+            "metric": {
+                "mean": self.metric_mean.tolist(),
+                "std": self.metric_std.tolist(),
+            },
+        }
 
-    def load_params(self, metric = False):
-        pass
+    def data_params(self):
+        std_params = getattr(self.configs, "std_params", None)
+        if std_params and "dataset" in std_params:
+            self.data_mean = torch.tensor(std_params["dataset"]["mean"], dtype=torch.float32)
+            self.data_std = torch.tensor(std_params["dataset"]["std"], dtype=torch.float32)
+
+    def metric_params(self):
+        std_params = getattr(self.configs, "std_params", None)
+        if std_params and "metric" in std_params:
+            self.register_buffer("metric_mean", torch.tensor(std_params["metric"]["mean"], dtype=torch.float32))
+            self.register_buffer("metric_std", torch.tensor(std_params["metric"]["std"], dtype=torch.float32))
+
+    def load_params(self, metric=False):
+        if metric:
+            self.metric_params()
+        else:
+            self.data_params()
 
     def standardizing(self, data):
         return data
 
-    def de_standardizing(self, data):
+    def de_standardizing(self, data, op="metric"):
         return data
 
 
@@ -29,10 +61,10 @@ class Z_Score(nn.Module):
     @classmethod
     def numpy_mean_std(cls, data, chunk_size=512, eps=1e-6):
         """
-        使用 NumPy/memmap 分块计算 mean/std。
+        使用 float64 分块计算 mean/std，兼容 np.ndarray、np.memmap 和 torch.Tensor。
 
         输入:
-            data: numpy.ndarray 或 numpy.memmap
+            data: numpy.ndarray、numpy.memmap 或 torch.Tensor
             shape: [T, C, H, W]
 
         返回:
@@ -49,17 +81,22 @@ class Z_Score(nn.Module):
         channel_sumsq = np.zeros(channels, dtype=np.float64)
         total_count = 0
 
+        is_tensor = isinstance(data, torch.Tensor)
         for start in range(0, total_t, chunk_size):
             end = min(start + chunk_size, total_t)
 
             # 只读取当前时间片，不会完整加载 data
             chunk = data[start:end]
-            chunk64 = np.asarray(chunk, dtype=np.float64)
-
-            channel_sum += chunk64.sum(axis=(0, 2, 3))
-            channel_sumsq += np.square(chunk64).sum(axis=(0, 2, 3))
-
-            total_count += chunk64.shape[0] * height * width
+            if is_tensor:
+                chunk64 = chunk.detach().to(dtype=torch.float64)
+                channel_sum += chunk64.sum(dim=(0, 2, 3)).cpu().numpy()
+                channel_sumsq += chunk64.square().sum(dim=(0, 2, 3)).cpu().numpy()
+                total_count += int(chunk64.shape[0]) * height * width
+            else:
+                chunk64 = np.asarray(chunk, dtype=np.float64)
+                channel_sum += chunk64.sum(axis=(0, 2, 3))
+                channel_sumsq += np.square(chunk64).sum(axis=(0, 2, 3))
+                total_count += chunk64.shape[0] * height * width
 
             del chunk64
 
@@ -76,22 +113,17 @@ class Z_Score(nn.Module):
         return data_mean, data_std
 
     def cal_params(self, data, label_idx):
-        if isinstance(data, torch.Tensor):
-            self.data_mean = torch.mean(data, dim=(0, 2, 3)).view(1, -1, 1, 1)
-            self.data_std = torch.std(data, dim=(0, 2, 3)).view(1, -1, 1, 1)
-
-        elif isinstance(data, (np.ndarray, np.memmap)):
-            self.data_mean, self.data_std = self.numpy_mean_std(
-                data,
-                chunk_size=getattr(self.configs, "std_chunk_size", 512),
-                eps=getattr(self.configs, "std_eps", 1e-6),
-            )
-
-        else:
+        if not isinstance(data, (torch.Tensor, np.ndarray, np.memmap)):
             raise TypeError(
                 f"不支持的数据类型: {type(data)}，"
                 f"期望 torch.Tensor、np.ndarray 或 np.memmap"
             )
+
+        self.data_mean, self.data_std = self.numpy_mean_std(
+            data,
+            chunk_size=getattr(self.configs, "std_chunk_size", 512),
+            eps=getattr(self.configs, "std_eps", 1e-6),
+        )
 
         self.metric_mean = self.data_mean[:, label_idx[0]:label_idx[1], :, :].unsqueeze(0)
         self.metric_std = self.data_std[:, label_idx[0]:label_idx[1], :, :].unsqueeze(0)
@@ -142,24 +174,32 @@ class Z_Score_SD(nn.Module):
         super().__init__()
         self.configs = configs
         self.in_category = self.configs.in_category
-        self.no_norm_category = ["LT"]
-
+        self.no_norm_category = list(getattr(configs, "no_norm_category", ["LT", "CL"]))
 
     def cal_params(self, data, label_idx):
-        self.data_mean = torch.mean(data, dim=(0, 2, 3)).view(1, -1, 1, 1)
-        self.data_std = torch.std(data, dim=(0, 2, 3)).view(1, -1, 1, 1)
+        if not isinstance(data, (torch.Tensor, np.ndarray, np.memmap)):
+            raise TypeError(
+                f"不支持的数据类型: {type(data)}，"
+                f"期望 torch.Tensor、np.ndarray 或 np.memmap"
+            )
+
+        self.data_mean, self.data_std = Z_Score.numpy_mean_std(
+            data,
+            chunk_size=getattr(self.configs, "std_chunk_size", 512),
+            eps=getattr(self.configs, "std_eps", 1e-6),
+        )
         self.data_mean, self.data_std = self.disable_norm(self.data_mean, self.data_std)
         self.metric_mean = self.data_mean[:, label_idx[0]:label_idx[1], :, :].unsqueeze(0)
         self.metric_std = self.data_std[:, label_idx[0]:label_idx[1], :, :].unsqueeze(0)
         self.configs.std_params = {
-            "dataset" : {
+            "dataset": {
                 "mean": self.data_mean.tolist(),
-                "std": self.data_std.tolist()
+                "std": self.data_std.tolist(),
             },
-            "metric" : {
+            "metric": {
                 "mean": self.metric_mean.tolist(),
-                "std": self.metric_std.tolist()
-            }
+                "std": self.metric_std.tolist(),
+            },
         }
 
     def disable_norm(self, mean, std):

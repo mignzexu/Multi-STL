@@ -133,8 +133,20 @@ def test(configs):
 
     if os.path.exists(config_file):
         with open(config_file, "r", encoding="utf-8") as f:
-            test_configs = json.load(f)
-        test_configs = argparse.Namespace(**test_configs)
+            raw_configs = json.load(f)
+
+        # 复制/改名/换 -wd 测试时，只回写最新工程路径字段，保留原有训练快照
+        path_updates = {
+            "work_dirs": configs.work_dirs,
+            "ex_name": configs.ex_name,
+            "obj_dir": obj_dir,
+        }
+        if any(raw_configs.get(k) != v for k, v in path_updates.items()):
+            raw_configs.update(path_updates)
+            with open(config_file, "w", encoding="utf-8") as f:
+                json.dump(raw_configs, f, ensure_ascii=False, indent=4)
+
+        test_configs = argparse.Namespace(**raw_configs)
 
         # 用 CLI 覆盖 JSON 中的 GPU 和 batch 配置，实现灵活的单卡/多卡/CPU 测试
         test_configs.batch_size = configs.batch_size
@@ -144,8 +156,6 @@ def test(configs):
         test_configs.layer_parallel = configs.layer_parallel
         if test_configs.load_model.lower() == 'test2':
             test_configs.prework = configs.prework
-            test_configs.work_dirs = configs.work_dirs
-            test_configs.obj_dir = obj_dir
             test_configs.data_dir = configs.data_dir
             test_configs.train = False
             test_configs.test = True

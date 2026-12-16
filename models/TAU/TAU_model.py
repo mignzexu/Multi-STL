@@ -3,44 +3,6 @@ import math
 from torch import nn
 from timm.models.layers import DropPath, trunc_normal_
 
-try:
-    from ..Model_system import distribute_model_layers
-except ImportError:
-    from models.Model_system import distribute_model_layers
-
-class Main(nn.Module):
-
-    def __init__(self, configs, device):
-        super(Main, self).__init__()
-        self.configs = configs
-        self.device = device
-        self.model = TAU_Model(self.configs)
-        self.pre_seq_length = self.configs["total_seq"][0]
-        self.aft_seq_length = self.configs["total_seq"][1]
-
-    def forward(self, batch_x, batch_y=None):
-        if self.aft_seq_length == self.pre_seq_length:
-            pred_y = self.model(batch_x)["pred"]
-        elif self.aft_seq_length < self.pre_seq_length:
-            pred_y = self.model(batch_x)["pred"]
-            pred_y = pred_y[:, : self.aft_seq_length]
-        elif self.aft_seq_length > self.pre_seq_length:
-            pred_y = []
-            d = self.aft_seq_length // self.pre_seq_length
-            m = self.aft_seq_length % self.pre_seq_length
-            
-            cur_seq = batch_x.clone()
-            for _ in range(d):
-                cur_seq = self.model(cur_seq)["pred"]
-                pred_y.append(cur_seq)
-
-            if m != 0:
-                cur_seq = self.model(cur_seq)["pred"]
-                pred_y.append(cur_seq[:, :m])
-            
-            pred_y = torch.cat(pred_y, dim=1)
-
-        return pred_y
 
 class TAU_Model(nn.Module):
 
@@ -66,34 +28,19 @@ class TAU_Model(nn.Module):
         self.hid = MidMetaNet(self.T*hid_S, hid_T, N_T,
                 input_resolution=(H, W),
                 mlp_ratio=mlp_ratio, drop=drop, drop_path=drop_path)
-        self._layer_devices = None
-
-    def _get_layer_groups(self, devices):
-        main_dev, hid_dev = devices[0], devices[1]
-        return [
-            (self.enc, main_dev),
-            (self.hid, hid_dev),
-            (self.dec, main_dev),
-        ]
 
     def forward(self, x_raw, **kwargs):
-        distribute_model_layers(self, self.configs, x_raw.device)
-        layer_devices = self._layer_devices or (x_raw.device, x_raw.device)
-        main_dev = layer_devices[0]
-        hid_dev = layer_devices[1]
-        x_raw = x_raw.to(main_dev, non_blocking=True)
-
         B, T, C, H, W = x_raw.shape     #[1, 12, 1, 32, 64]
         x = x_raw.view(B*T, C, H, W)     #[12, 1, 32, 64]
 
         embed, skip = self.enc(x)
         _, C_, H_, W_ = embed.shape # [12, 32, 16, 32] 经过encoder后,元数据的通道数变为32,长宽分辨率变小为原来的一半
 
-        z = embed.view(B, T, C_, H_, W_).to(hid_dev, non_blocking=True)    # [B, 12, 32, 16, 32]
+        z = embed.view(B, T, C_, H_, W_)    # [B, 12, 32, 16, 32]
         hid = self.hid(z)   
-        hid = hid.reshape(B*T, C_, H_, W_).to(main_dev, non_blocking=True)
+        hid = hid.reshape(B*T, C_, H_, W_)
 
-        Y = self.dec(hid ,skip)
+        Y = self.dec(hid, skip)
         Y = Y.reshape(B, T, self.C_out, H, W)
         return {"pred": Y}
     
@@ -272,14 +219,63 @@ class MetaBlock(nn.Module):
     
 
 
-class TAUSubBlock(nn.Module):
+class AttentionModule(nn.Module):
+    """Large Kernel Attention for SimVP"""
+
+    def __init__(self, dim, kernel_size, dilation=3):
+        super().__init__()
+        d_k = 2 * dilation - 1
+        d_p = (d_k - 1) // 2
+        dd_k = kernel_size // dilation + ((kernel_size // dilation) % 2 - 1)
+        dd_p = (dilation * (dd_k - 1) // 2)
+
+        self.conv0 = nn.Conv2d(dim, dim, d_k, padding=d_p, groups=dim)
+        self.conv_spatial = nn.Conv2d(
+            dim, dim, dd_k, stride=1, padding=dd_p, groups=dim, dilation=dilation)
+        self.conv1 = nn.Conv2d(dim, 2*dim, 1)
+
+    def forward(self, x):
+        attn = self.conv0(x)           # depth-wise conv
+        attn = self.conv_spatial(attn) # depth-wise dilation convolution
+
+        f_g = self.conv1(attn)
+        split_dim = f_g.shape[1] // 2
+        f_x, g_x = torch.split(f_g, split_dim, dim=1)
+        return torch.sigmoid(g_x) * f_x
+
+
+class SpatialAttention(nn.Module):
+    """A Spatial Attention block for SimVP"""
+
+    def __init__(self, d_model, kernel_size=21, attn_shortcut=True):
+        super().__init__()
+
+        self.proj_1 = nn.Conv2d(d_model, d_model, 1)         # 1x1 conv
+        self.activation = nn.GELU()                          # GELU
+        self.spatial_gating_unit = AttentionModule(d_model, kernel_size)
+        self.proj_2 = nn.Conv2d(d_model, d_model, 1)         # 1x1 conv
+        self.attn_shortcut = attn_shortcut
+
+    def forward(self, x):
+        if self.attn_shortcut:
+            shortcut = x.clone()
+        x = self.proj_1(x)
+        x = self.activation(x)
+        x = self.spatial_gating_unit(x)
+        x = self.proj_2(x)
+        if self.attn_shortcut:
+            x = x + shortcut
+        return x
+
+
+class GASubBlock(nn.Module):
     """A GABlock (gSTA) for SimVP"""
 
     def __init__(self, dim, kernel_size=21, mlp_ratio=4.,
                  drop=0., drop_path=0.1, init_value=1e-2, act_layer=nn.GELU):
         super().__init__()
         self.norm1 = nn.BatchNorm2d(dim)
-        self.attn = TemporalAttention(dim, kernel_size)
+        self.attn = SpatialAttention(dim, kernel_size)
         self.drop_path = DropPath(drop_path) if drop_path > 0. else nn.Identity()
 
         self.norm2 = nn.BatchNorm2d(dim)
@@ -319,6 +315,15 @@ class TAUSubBlock(nn.Module):
         return x
     
     
+class TAUSubBlock(GASubBlock):
+    """Preserve OpenSTL's initialization order and RNG use before replacing attention."""
+
+    def __init__(self, dim, kernel_size=21, mlp_ratio=4., drop=0., drop_path=0.1,
+                 init_value=1e-2, act_layer=nn.GELU):
+        super().__init__(dim, kernel_size, mlp_ratio, drop, drop_path, init_value, act_layer)
+        self.attn = TemporalAttention(dim, kernel_size)
+
+
 class TemporalAttention(nn.Module):
     """A Temporal Attention block for Temporal Attention Unit"""
 

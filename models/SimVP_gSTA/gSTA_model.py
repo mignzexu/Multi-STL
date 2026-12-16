@@ -1,5 +1,4 @@
 import math
-import sys
 
 import torch
 from torch import nn

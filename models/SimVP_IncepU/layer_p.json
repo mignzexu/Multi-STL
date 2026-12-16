@@ -1,0 +1,17 @@
+{
+    "0": {
+        "description": "单卡模式：所有层统一留在主卡",
+        "mode": "single"
+    },
+    "1": {
+        "description": "2卡均分层分配：分配编号1放 enc、hid.enc[0:8] 与 hid.dec[0:1]，分配编号2放 hid.dec[1:8] 与 dec",
+        "default_slot": 1,
+        "rules": [
+            {"module": "enc", "slot": 1},
+            {"module": "hid.enc[:]", "slot": 1},
+            {"module": "hid.dec[0:1]", "slot": 1},
+            {"module": "hid.dec[1:]", "slot": 2},
+            {"module": "dec", "slot": 2}
+        ]
+    }
+}

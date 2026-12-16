@@ -1,0 +1,18 @@
+{
+    "0": {
+        "description": "单卡模式：所有层统一留在主卡",
+        "mode": "single"
+    },
+    "1": {
+        "description": "2卡均分层分配：分配编号1放 encoder、decoder.first_transformer_block、patch_embed_back 与 conv_out，分配编号2放 decoder.original_resolution_block 与 decoder.out_transformer_block",
+        "default_slot": 1,
+        "rules": [
+            {"module": "encoder", "slot": 1},
+            {"module": "decoder.first_transformer_block", "slot": 1},
+            {"module": "decoder.original_resolution_block", "slot": 2},
+            {"module": "decoder.out_transformer_block", "slot": 2},
+            {"module": "patch_embed_back", "slot": 1},
+            {"module": "conv_out", "slot": 1}
+        ]
+    }
+}

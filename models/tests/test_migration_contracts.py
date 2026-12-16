@@ -28,6 +28,13 @@ MIGRATED_MODELS = {
     "swinlstm": ("models.SwinLSTM", "SwinLSTM_Config"),
     "tau": ("models.TAU", "TAU_Config"),
     "stpanet": ("models.STPANet", "STPANet_Config"),
+    "gsta": ("models.SimVP_gSTA", "gSTA_Config"),
+    "msradar": ("models.MSRadar", "MS_RadarFormer_Config"),
+    "swinlstm_b": ("models.SwinLSTM_B", "SwinLSTM_B_Config"),
+    "swinlstm_d": ("models.SwinLSTM", "SwinLSTM_Config"),
+    "drift": ("models.Drift", "Drift_Config"),
+    "gvbf": ("models.GVBF", "GVBF_Config"),
+    "sbflow": ("models.SBFlow", "SBFlow_Config"),
     "wind": ("models.WIND", "WIND_Config"),
     "diffwind": ("models.DiffWind", "DiffWind_Config"),
 }
@@ -249,6 +256,11 @@ class MigrationContractTests(unittest.TestCase):
             self.assertAlmostEqual(optimizer.param_groups[0]["lr"], value)
             optimizer.step()
             options["scheduler"].step()
+
+    def test_gvbf_config_defaults_without_mc(self):
+        from models.GVBF import GVBF_Config
+
+        self.assertEqual(GVBF_Config(None).model_config["gvbf_mode"], "flow")
 
 
 if __name__ == "__main__":

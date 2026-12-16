@@ -93,7 +93,7 @@ class Decoder(nn.Module):
             "input",
             torch.zeros(
                 (
-                    configs["batch_size"],
+                    1,
                     configs["img_channel"] * (configs["patch_size"] ** 2),
                     configs["input_length"],
                     configs["img_height"],
@@ -102,18 +102,19 @@ class Decoder(nn.Module):
             ),
         )
 
-        # self.input = torch.zeros(
-        #     (
-        #         configs["batch_size"],
-        #         configs["img_channel"],
-        #         configs["input_length"],
-        #         configs["img_height"],
-        #         configs["img_width"],
-        #     )
-        # ).to(configs["device"])
+    def _load_from_state_dict(self, state_dict, prefix, *args, **kwargs):
+        key = prefix + "input"
+        if key in state_dict and state_dict[key].shape[0] != self.input.shape[0]:
+            state_dict[key] = state_dict[key][:1]
+        super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)
 
     def forward(self, origin_res_memory, low_res_memory):
-        out, out_low_res = self.first_transformer_block(self.input)
+        decoder_input = (
+            self.input[:1]
+            .expand(origin_res_memory.shape[0], -1, -1, -1, -1)
+            .contiguous()
+        )
+        out, out_low_res = self.first_transformer_block(decoder_input)
         out = self.original_resolution_block(out, origin_res_memory)
 
         if self.configs["use_multi_resolution_branch"] == 1:
@@ -122,6 +123,8 @@ class Decoder(nn.Module):
             out_low_res = self.up_sample(out_low_res)
             out_low_res = rearrange(out_low_res, "n d h w c -> n c d h w")
 
+            if out_low_res.device != out.device:
+                out_low_res = out_low_res.to(out.device, non_blocking=True)
             out = torch.concat([out, out_low_res], dim=1)
         out = self.out_transformer_block(out)
         return out

@@ -4,38 +4,6 @@ from timm.models.layers import DropPath, trunc_normal_
 from timm.models.swin_transformer import SwinTransformerBlock,  window_reverse, PatchEmbed, PatchMerging, window_partition
 from timm.models.layers import to_2tuple
 
-try:
-    from ..Model_system import distribute_model_layers
-except ImportError:
-    from models.Model_system import distribute_model_layers
-
-
-class Main(nn.Module):
-
-    def __init__(self, configs, device):
-        super(Main, self).__init__()
-        self.configs = configs
-        self.device = device
-        self.model = self.build_model()
-        self.pre_seq_length = self.configs["total_seq"][0]
-        self.aft_seq_length = self.configs["total_seq"][1]
-
-    def build_model(self):
-        depths_downsample = [int(x) for x in self.configs["depths_downsample"].split(',')]
-        depths_upsample = [int(x) for x in self.configs["depths_upsample"].split(',')]
-        num_heads = [int(x) for x in self.configs["num_heads"].split(',')]
-        return SwinLSTM_D_Model(depths_downsample, depths_upsample, num_heads, self.configs)
-
-    def forward(self, batch_x, batch_y=None):
-        """Forward the model"""
-        # preprocess
-        test_ims = torch.cat([batch_x, batch_y], dim=1).permute(0, 1, 3, 4, 2).contiguous()
-
-        img_gen = self.model(test_ims, return_loss=False)
-        pred_y = img_gen['pred'][:, -self.aft_seq_length:].permute(0, 1, 4, 2, 3).contiguous()
-
-        return pred_y 
-
 
 class SwinLSTM_D_Model(nn.Module):
     r"""SwinLSTM 
@@ -52,54 +20,26 @@ class SwinLSTM_D_Model(nn.Module):
         self.configs = configs
         self.depths_downsample = depths_downsample
         self.depths_upsample = depths_upsample
-        self.Downsample = DownSample(img_size=H, patch_size=configs["patch_size"], in_chans=C,
+        self.Downsample = DownSample(img_size=(H, W), patch_size=configs["patch_size"], in_chans=C,
                                      embed_dim=configs["embed_dim"], depths_downsample=depths_downsample,
                                      num_heads=num_heads, window_size=configs["window_size"])
 
-        self.Upsample = UpSample(img_size=H, patch_size=configs["patch_size"], in_chans=C,
+        self.Upsample = UpSample(img_size=(H, W), patch_size=configs["patch_size"], in_chans=C,
                                      embed_dim=configs["embed_dim"], depths_upsample=depths_upsample,
                                      num_heads=num_heads, window_size=configs["window_size"])
-        self.MSE_criterion = nn.MSELoss()
-        self._layer_devices = None
-
-    def _get_layer_groups(self, devices):
-        main_dev, hid_dev = devices[0], devices[1]
-        return [
-            (self.Downsample, hid_dev),
-            (self.Upsample, main_dev),
-        ]
 
     def forward(self, frames_tensor, **kwargs):
-        distribute_model_layers(self, self.configs, frames_tensor.device)
-        assert self._layer_devices is not None
-        main_dev = self._layer_devices[0]
-        hid_dev = self._layer_devices[1]
-
-        # [batch, length, height, width, channel] -> [batch, length, channel, height, width]
-        total_T = frames_tensor.shape[1]
-        frames = frames_tensor.permute(0, 1, 4, 2, 3).contiguous().to(hid_dev, non_blocking=True)
-
-        input_frames = frames[:, :self.pre_seq_length]
+        frames = frames_tensor.permute(0, 1, 4, 2, 3).contiguous()
         states_down = [None] * len(self.depths_downsample)
         states_up = [None] * len(self.depths_upsample)
-        next_frames = []
-        last_frame = input_frames[:, -1]
-        
-        for i in range(self.pre_seq_length - 1):
-            states_down, x = self.Downsample(input_frames[:, i], states_down) 
-            states_up, output = self.Upsample(x.to(main_dev, non_blocking=True), states_up)
-            next_frames.append(output) # till end, 9 frames
-        for i in range(total_T - self.pre_seq_length):
-            states_down, x = self.Downsample(last_frame, states_down) 
-            states_up, output = self.Upsample(x.to(main_dev, non_blocking=True), states_up)
-            next_frames.append(output)
-            last_frame = output.to(hid_dev, non_blocking=True)
- 
-        # [length, batch, channel, height, width] -> [batch, length, height, width, channel]
-        next_frames = torch.stack(next_frames, dim=0).permute(1, 0, 3, 4, 2).contiguous().to(main_dev, non_blocking=True) # 19 frames
+        predictions = []
+        for t in range(sum(self.configs["total_seq"]) - 1):
+            frame = frames[:, t] if t < self.pre_seq_length else output
+            states_down, features = self.Downsample(frame, states_down)
+            states_up, output = self.Upsample(features, states_up)
+            predictions.append(output)
+        return {"pred": torch.stack(predictions, dim=1).permute(0, 1, 3, 4, 2).contiguous()}
 
-        return {'pred': next_frames}
-    
 
 class DownSample(nn.Module):
     def __init__(self, img_size, patch_size, in_chans, embed_dim, depths_downsample, num_heads, window_size,
@@ -262,8 +202,8 @@ class SwinLSTMCell(nn.Module):
         """
         if hidden_states is None:
             B, L, C = xt.shape
-            hx = torch.zeros(B, L, C).to(xt.device)
-            cx = torch.zeros(B, L, C).to(xt.device)
+            hx = xt.new_zeros(B, L, C)
+            cx = xt.new_zeros(B, L, C)
 
         else:
             hx, cx = hidden_states

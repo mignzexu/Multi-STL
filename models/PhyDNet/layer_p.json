@@ -1,0 +1,15 @@
+{
+    "0": {
+        "description": "所有层留在主卡",
+        "mode": "single"
+    },
+    "1": {
+        "description": "按模块分配到两张卡，预测结果返回主卡",
+        "default_slot": 1,
+        "rules": [
+            {"module": "encoder.encoder_Er", "slot": 2},
+            {"module": "convcell", "slot": 2},
+            {"module": "encoder.decoder_Dr", "slot": 2}
+        ]
+    }
+}

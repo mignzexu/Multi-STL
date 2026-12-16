@@ -1,0 +1,15 @@
+{
+    "0": {
+        "description": "所有层留在主卡",
+        "mode": "single"
+    },
+    "1": {
+        "description": "按模块分配到两张卡，预测结果返回主卡",
+        "default_slot": 1,
+        "rules": [
+            {"module": "core_model.cell_list[0:1]", "slot": 1},
+            {"module": "core_model.cell_list[1:]", "slot": 2},
+            {"module": "core_model.conv_last", "slot": 1}
+        ]
+    }
+}

@@ -1,0 +1,76 @@
+"""Optimizer and scheduler adapters for this model's Lightning training loop."""
+
+from timm.optim import create_optimizer_v2
+from timm.scheduler import (
+    CosineLRScheduler, MultiStepLRScheduler, StepLRScheduler, TanhLRScheduler,
+)
+from torch.optim.lr_scheduler import OneCycleLR
+
+
+def _optimizer(model, cfg):
+    name = getattr(cfg, "optimizer", "adam").lower()
+    params = model.parameters()
+    decay = getattr(cfg, "weight_decay", 0.0)
+    if getattr(cfg, "filter_bias_and_bn", False):
+        skip = getattr(model, "no_weight_decay", lambda: ())()
+        groups = {}
+        for key, p in model.named_parameters():
+            if not p.requires_grad:
+                continue
+            exempt = p.ndim == 1 or key.endswith(".bias") or key in skip
+            groups.setdefault(exempt, []).append(p)
+        params = [
+            dict(params=values, weight_decay=0.0 if exempt else decay, lr_scale=1.0)
+            for exempt, values in groups.items()
+        ]
+        decay = 0.0
+    options = {}
+    if getattr(cfg, "opt_eps", None) is not None:
+        options["eps"] = cfg.opt_eps
+    if getattr(cfg, "opt_betas", None) is not None:
+        options["betas"] = tuple(cfg.opt_betas)
+    try:
+        return create_optimizer_v2(
+            params, opt=name, lr=cfg.learning_rate, weight_decay=decay,
+            momentum=getattr(cfg, "momentum", 0.9), filter_bias_and_bn=False, **options,
+        )
+    except AssertionError as exc:
+        raise ValueError(f"Invalid optimizer {name!r}: {exc}") from exc
+
+
+def configure_training(module):
+    cfg = module.configs
+    opt = _optimizer(module.model, cfg)
+    module._last_configured_optimizer = opt
+    name = str(getattr(cfg, "scheduler", "cosine")).lower()
+    if name == "none":
+        return {"optimizer": opt}
+
+    warmup = dict(
+        warmup_t=getattr(cfg, "warmup_epoch", getattr(cfg, "warmup_t", 0)),
+        warmup_lr_init=getattr(cfg, "warmup_lr_init", 1e-5),
+    )
+    if name == "onecycle":
+        # One process even with LayerParallel. Lightning already accounts for accumulation.
+        scheduler = OneCycleLR(
+            opt, max_lr=cfg.learning_rate, total_steps=module.trainer.estimated_stepping_batches,
+            final_div_factor=getattr(cfg, "final_div_factor", 1e4),
+        )
+    elif name in ("cosine", "tanh"):
+        options = dict(t_initial=cfg.epoch, lr_min=getattr(cfg, "lr_min", 1e-6), **warmup)
+        if name == "cosine":
+            scheduler = CosineLRScheduler(opt, k_decay=getattr(cfg, "k_decay", 1.0), **options)
+        else:
+            scheduler = TanhLRScheduler(opt, **options)
+    elif name in ("step", "multistep"):
+        decay = getattr(cfg, "decay_epoch", 100)
+        rate = getattr(cfg, "decay_rate", 0.1)
+        if name == "step":
+            scheduler = StepLRScheduler(opt, decay_t=decay, decay_rate=rate, **warmup)
+        else:
+            milestones = sorted(decay) if isinstance(decay, (list, tuple)) else [decay]
+            scheduler = MultiStepLRScheduler(opt, decay_t=milestones, decay_rate=rate, **warmup)
+    else:
+        raise ValueError(f"Unknown scheduler {name!r}")
+    interval = "step" if name == "onecycle" else "epoch"
+    return {"optimizer": opt, "lr_scheduler": {"scheduler": scheduler, "interval": interval}}

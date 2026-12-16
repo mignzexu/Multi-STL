@@ -7,16 +7,18 @@ from types import SimpleNamespace
 
 import torch
 import torch.nn.functional as F
-from torch import optim
+from torch.optim.lr_scheduler import OneCycleLR
 
 if __package__ in (None, ""):
     PROJECT_ROOT = Path(__file__).resolve().parents[2]
     if str(PROJECT_ROOT) not in sys.path:
         sys.path.insert(0, str(PROJECT_ROOT))
     from models.Model_system import System
+    from models.TAU.utils import configure_training
     TAU_Model = importlib.import_module("TAU_model").TAU_Model
 else:
     from ..Model_system import System
+    from .utils import configure_training
     from .TAU_model import TAU_Model
 
 
@@ -31,87 +33,45 @@ class Model(System):
     def _predict(self, batch_x):
         return self.model(batch_x)["pred"]
 
+    def _predict_horizon(self, batch_x, horizon):
+        step = min(self.pre_seq_length, self.aft_seq_length)
+        if horizon <= step:
+            pred_y = self._predict(batch_x)
+            return pred_y if horizon == self.pre_seq_length else pred_y[:, :horizon]
+        if len(self.configs.out_category) != len(self.configs.in_category):
+            raise ValueError("输入输出通道一致才能滚动预测。")
+        preds = []
+        cur_seq = batch_x
+        remaining = horizon
+        while remaining > 0:
+            out_seq = self._predict(cur_seq)[:, :step]
+            take = min(step, remaining)
+            preds.append(out_seq[:, :take])
+            remaining -= take
+            if remaining > 0:
+                if step == self.pre_seq_length:
+                    cur_seq = out_seq
+                else:
+                    cur_seq = torch.cat((cur_seq[:, step:], out_seq), dim=1)
+        return torch.cat(preds, dim=1)
+
     def forward(self, batch_x, batch_y=None, **kwargs):
-        if self.test_seq > self.aft_seq_length:
-            if len(self.configs.out_category) != len(self.configs.in_category):
-                raise ValueError("输入输出通道一致才能滚动预测。")
-            return self._rollout(batch_x)
-
-        pred_y = self._predict(batch_x)
-        if self.test_seq < self.aft_seq_length:
-            pred_y = pred_y[:, :self.test_seq]
-
-        return pred_y
-
-    def _rollout(self, batch_x):
-        if self.pre_seq_length < self.aft_seq_length:
-            pred_y = []
-            repeats = self.test_seq // self.pre_seq_length
-            remainder = self.test_seq % self.pre_seq_length
-            cur_seq = batch_x.clone()
-
-            for _ in range(repeats):
-                cur_seq = self._predict(cur_seq)[:, :self.pre_seq_length]
-                pred_y.append(cur_seq)
-
-            if remainder != 0:
-                cur_seq = self._predict(cur_seq)
-                pred_y.append(cur_seq[:, :remainder])
-
-            return torch.cat(pred_y, dim=1)
-
-        if self.pre_seq_length > self.aft_seq_length:
-            pred_y = []
-            repeats = self.test_seq // self.aft_seq_length
-            remainder = self.test_seq % self.aft_seq_length
-            differ = self.pre_seq_length - self.aft_seq_length
-            in_seq = batch_x.clone()
-
-            for _ in range(repeats):
-                out_seq = self._predict(in_seq)
-                pred_y.append(out_seq)
-                in_seq = torch.cat((in_seq[:, differ:], out_seq), dim=1)
-
-            if remainder != 0:
-                out_seq = self._predict(in_seq)
-                pred_y.append(out_seq[:, :remainder])
-
-            return torch.cat(pred_y, dim=1)
-
-        pred_y = []
-        repeats = self.test_seq // self.pre_seq_length
-        remainder = self.test_seq % self.pre_seq_length
-        cur_seq = batch_x.clone()
-
-        for _ in range(repeats):
-            cur_seq = self._predict(cur_seq)
-            pred_y.append(cur_seq)
-
-        if remainder != 0:
-            cur_seq = self._predict(cur_seq)
-            pred_y.append(cur_seq[:, :remainder])
-
-        return torch.cat(pred_y, dim=1)
+        return self._predict_horizon(batch_x, self.test_seq)
 
     def configure_optimizers(self):
-        optimizer = optim.Adam(
-            self.model.parameters(),
-            lr=self.configs.learning_rate,
-            weight_decay=self.configs.weight_decay,
-        )
-        # 对齐 OpenSTL tp/t2m/uv10/tcc 的实际运行行为：TAU 配置缺 sched 行，
-        # 按默认 onecycle 训练（TAU_weather_b32 日志实证），而非 cosine。
-        scheduler = optim.lr_scheduler.OneCycleLR(
-            optimizer,
-            max_lr=self.configs.learning_rate,
-            total_steps=self.trainer.estimated_stepping_batches,
-            pct_start=0.3,
-        )
-        self._last_configured_optimizer = optimizer
-        return {
-            "optimizer": optimizer,
-            "lr_scheduler": {"scheduler": scheduler, "interval": "step"},
-        }
+        return configure_training(self)
+
+    def backward(self, loss, *args, **kwargs):
+        # AdaHessian computes Hessian-vector products from parameter gradients.
+        if getattr(self.configs, "optimizer", "").lower().split("_")[-1] == "adahessian":
+            kwargs["create_graph"] = True
+        super().backward(loss, *args, **kwargs)
+
+    def lr_scheduler_step(self, scheduler, metric):
+        if isinstance(scheduler, OneCycleLR):
+            scheduler.step()
+        else:
+            scheduler.step(epoch=self.current_epoch)
 
     def diff_div_reg(self, pred_y, batch_y, tau=0.1, eps=1e-12):
         batch_size, timesteps, channels = pred_y.shape[:3]
@@ -128,8 +88,8 @@ class Model(System):
         return self.criterion(pred, label) + self.alpha * self.diff_div_reg(pred, label)
 
     def training_step(self, batch, batch_idx):
-        batch_x, batch_y = batch
-        pred = self.model(batch_x)["pred"]
+        batch_x, batch_y, _ = self.unpack_batch(batch)
+        pred = self._predict_horizon(batch_x, self.aft_seq_length)
         label = batch_y[:, :, self.label_idx[0]:self.label_idx[1], :, :]
         loss = self._loss(pred, label)
         return {
@@ -139,10 +99,11 @@ class Model(System):
         }
 
     def validation_step(self, batch, batch_idx):
-        batch_x, batch_y = batch
-        pred = self.model(batch_x)["pred"]
+        batch_x, batch_y, _ = self.unpack_batch(batch)
+        pred = self._predict_horizon(batch_x, self.aft_seq_length)
         label = batch_y[:, :, self.label_idx[0]:self.label_idx[1], :, :]
-        loss = self._loss(pred, label)
+        # OpenSTL applies the temporal regularizer only during training.
+        loss = self.criterion(pred, label)
         return {
             "val_loss": loss.detach(),
             "batch_size": batch_x.shape[0],
@@ -184,7 +145,7 @@ if __name__ == "__main__":
                 "metric": {"mean": [[[[[0.0]]]]], "std": [[[[[1.0]]]]]},
             },
             threshold=[[0.5]],
-            metrics=["mae"],
+            metrics=["mae", "mse"],
             obj_dir=str(debug_dir),
         )
 

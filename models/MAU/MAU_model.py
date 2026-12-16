@@ -1,46 +1,40 @@
 import torch
 from torch import nn
 import math
-from .utils import (reshape_patch, reshape_patch_back)
 
-try:
-    from ..Model_system import distribute_model_layers
-except ImportError:
-    from models.Model_system import distribute_model_layers
+from .loss import sequence_loss
+from .utils import reshape_patch
 
 
-class Main(nn.Module):
+class ScheduledSamplingWrapper(nn.Module):
+    """Pack channel-last patches and provide a history-only inference mask."""
 
-    def __init__(self, configs, device):
-        super(Main, self).__init__()
-        self.configs = configs
-        self.device = device
-        self.label_idx = configs["label_idx"]
-        self.model = self.get_model()
+    def __init__(self, configs):
+        super().__init__()
+        self.pre, self.aft = configs["total_seq"]
+        self.label = slice(*configs["label_idx"])
         self.patch_size = configs["patch_size"]
-        self.pre_seq_length = self.configs["total_seq"][0]
-        self.aft_seq_length = self.configs["total_seq"][1]
-        self.total_length = sum(self.configs["total_seq"])
-        self.img_channel = len(self.configs["in_category"])
-        self.img_height = self.configs["img_size"][0]
-        self.img_width = self.configs["img_size"][1]
+        self.reverse = configs.get("reverse_scheduled_sampling", 0)
+        hidden = [int(width) for width in configs["num_hidden"].split(",")]
+        self.core_model = MAU_Model(len(hidden), hidden, configs)
 
-    def get_model(self):
-        num_hidden = [int(x) for x in self.configs["num_hidden"].split(',')]
-        num_layers = len(num_hidden)
-        return MAU_Model(num_layers, num_hidden, self.configs)
+    def forward(self, batch_x, batch_y=None, real_input_flag=None, return_loss=False):
+        batch, _, channels, height, width = batch_x.shape
+        if real_input_flag is None:
+            length = self.pre + self.aft - 2 if self.reverse else self.aft - 1
+            real_input_flag = batch_x.new_zeros(batch, length, 1, 1, 1)
+            if self.reverse:
+                real_input_flag[:, :self.pre - 1] = 1
+        if batch_y is None:
+            batch_y = batch_x.new_zeros(batch, self.aft, channels, height, width)
+        elif batch_y.shape[2] != channels:
+            future = batch_x.new_zeros(batch, self.aft, channels, height, width)
+            future[:, :, self.label] = batch_y
+            batch_y = future
+        frames = torch.cat((batch_x, batch_y), dim=1).permute(0, 1, 3, 4, 2).contiguous()
+        frames = reshape_patch(frames, self.patch_size)
+        return self.core_model(frames, real_input_flag, return_loss=return_loss)
 
-    def forward(self, batch_x, batch_y, **kwargs):
-        test_ims = torch.cat([batch_x, batch_y], dim=1).permute(0, 1, 3, 4, 2).contiguous()
-        real_input_flag = torch.zeros(
-            (batch_x.shape[0],
-            self.total_length - self.pre_seq_length - 1,
-            self.img_height // self.patch_size,
-            self.img_width // self.patch_size,
-            self.patch_size ** 2 * self.img_channel)).to(batch_x.device)
-        img_gen = self.model(test_ims, real_input_flag, return_loss=False)
-        return img_gen["pred"]
-    
 
 class MAU_Model(nn.Module):
     
@@ -150,28 +144,13 @@ class MAU_Model(nn.Module):
             self.num_hidden[-1] * 2, self.num_hidden[-1], kernel_size=1, stride=1, padding=0)
         self.conv_last_sr = nn.Conv2d(
             self.frame_channel * 2, self.frame_channel, kernel_size=1, stride=1, padding=0)
-        self._layer_devices = None
-
-    def _get_layer_groups(self, devices):
-        main_dev, hid_dev = devices[0], devices[1]
-        return [
-            (self.cell_list, hid_dev),
-            (self.encoders, main_dev),
-            (self.decoders, main_dev),
-            (self.srcnn, main_dev),
-            (self.merge, main_dev),
-            (self.conv_last_sr, main_dev),
-        ]
 
     def forward(self, frames_tensor, mask_true, **kwargs):
         # [batch, length, height, width, channel] -> [batch, length, channel, height, width]
-        distribute_model_layers(self, self.configs, frames_tensor.device)
-        main_dev = self._layer_devices[0]
-        hid_dev = self._layer_devices[1]
+        frames = frames_tensor.permute(0, 1, 4, 2, 3).contiguous()
+        mask_true = mask_true.permute(0, 1, 4, 2, 3).contiguous()
 
-        frames = frames_tensor.permute(0, 1, 4, 2, 3).contiguous().to(main_dev, non_blocking=True)
-        mask_true = mask_true.permute(0, 1, 4, 2, 3).contiguous().to(main_dev, non_blocking=True)
-
+        hid_dev = next(self.cell_list[0].parameters()).device
         batch_size = frames.shape[0]
         height = frames.shape[3] // self.sr_size
         width = frames.shape[4] // self.sr_size
@@ -221,7 +200,7 @@ class MAU_Model(nn.Module):
                 S_pre[i].append(S_t)
                 T_t[i], S_t = self.cell_list[i](T_t[i], S_t, t_att, s_att)
                 T_pre[i].append(T_t[i])
-            out = S_t.to(main_dev, non_blocking=True)
+            out = S_t
 
             for i in range(len(self.decoders)):
                 out = self.decoders[i](out)
@@ -233,9 +212,11 @@ class MAU_Model(nn.Module):
         
         # [length, batch, channel, height, width] -> [batch, length, height, width, channel]
         next_frames = torch.stack(next_frames, dim=0).permute(1, 0, 2, 3, 4).contiguous()
-        next_frames = reshape_patch_back(next_frames, self.configs["patch_size"])
-        pred_y = next_frames[:, -self.aft_seq_length:].contiguous()[:, :, self.label_idx[0]:self.label_idx[1], :, :]
-        return {'pred': pred_y}
+        loss = None
+        if kwargs.get("return_loss", False):
+            loss = sequence_loss(next_frames, frames[:, 1:], self.configs)
+        future = next_frames[:, -self.aft_seq_length:]
+        return {"pred": future[:, :, slice(*self.label_idx)], "loss": loss}
 
 class MAUCell(nn.Module):
 

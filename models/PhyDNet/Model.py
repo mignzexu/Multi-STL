@@ -3,172 +3,81 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
-import numpy as np
 import torch
-from torch import optim
-
-try:
-    from timm.scheduler.cosine_lr import CosineLRScheduler
-except ImportError:
-    CosineLRScheduler = None
+from torch.optim.lr_scheduler import OneCycleLR
 
 if __package__ in (None, ""):
-    PROJECT_ROOT = Path(__file__).resolve().parents[2]
-    if str(PROJECT_ROOT) not in sys.path:
-        sys.path.insert(0, str(PROJECT_ROOT))
-    from models.Model_system import System
-    from models.PhyDNet.PhyDNet_model import PhyDNet_Model
-else:
-    from ..Model_system import System
-    from .PhyDNet_model import PhyDNet_Model
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from models.Model_system import System
+from models.PhyDNet.PhyDNet_model import PhyDNet_Model
+from models.PhyDNet.utils import configure_training
 
 
 class Model(System):
     def __init__(self, configs):
         super().__init__(configs)
-        self.constraints = self._get_constraints()
-
-    def _config_dict(self):
-        return vars(self.configs).copy()
+        self.register_buffer("constraints", torch.eye(49).reshape(49, 7, 7), persistent=False)
 
     def get_model(self):
-        return PhyDNet_Model(self._config_dict(), torch.device("cpu"))
+        return PhyDNet_Model(vars(self.configs), self.device)
 
-    def _get_constraints(self):
-        constraints = torch.zeros((49, 7, 7))
-        ind = 0
-        for i in range(7):
-            for j in range(7):
-                constraints[ind, i, j] = 1
-                ind += 1
-        return constraints
-
-    def _inference(self, batch_x, batch_y=None, return_loss=False):
-        if batch_y is None:
-            if return_loss:
-                raise ValueError("batch_y is required when PhyDNet inference returns loss.")
-            target_y = batch_x.new_empty(0)
-        else:
-            target_y = batch_y
-
-        loss = batch_x.new_zeros(())
-        for ei in range(self.pre_seq_length - 1):
-            _, _, output_image, _, _ = self.model.encoder(batch_x[:, ei, :, :, :], ei == 0)
-            if return_loss:
-                loss = loss + self.model.criterion(output_image, batch_x[:, ei + 1, :, :, :])
-
-        decoder_input = batch_x[:, -1, :, :, :]
-        predictions = []
-        for di in range(self.aft_seq_length):
-            _, _, output_image, _, _ = self.model.encoder(decoder_input, False, False)
-            decoder_input = output_image
-            predictions.append(output_image)
-            if return_loss:
-                loss = loss + self.model.criterion(output_image, target_y[:, di, :, :, :])
-
-        if return_loss:
-            constraints = self.constraints.to(batch_x.device)
-            for channel_idx in range(self.model.encoder.phycell.cell_list[0].input_dim):
-                filters = self.model.encoder.phycell.cell_list[0].F.conv1.weight[:, channel_idx, :, :]
-                moments = self.model.k2m(filters.double()).float()
-                loss = loss + self.model.criterion(moments, constraints.to(moments.device))
-
-        return torch.stack(predictions, dim=1), loss
-
-    def _rolling_prediction(self, batch_x):
-        if len(self.configs.in_category) != len(self.configs.out_category):
-            raise ValueError("Rolling prediction requires matching input/output channels.")
-
-        pred_parts = []
-        cur_seq = batch_x
-        generated = 0
-        while generated < self.test_seq:
-            pred_full, _ = self._inference(cur_seq, return_loss=False)
-            pred = pred_full[:, :, self.label_idx[0] : self.label_idx[1], :, :]
-            remaining = self.test_seq - generated
-            pred_parts.append(pred[:, :remaining])
-            generated += pred_parts[-1].shape[1]
-
-            if self.pre_seq_length == self.aft_seq_length:
-                cur_seq = pred
-            elif self.pre_seq_length > self.aft_seq_length:
-                cur_seq = torch.cat((cur_seq[:, self.aft_seq_length :], pred), dim=1)
-            else:
-                cur_seq = pred[:, : self.pre_seq_length]
-
-        return torch.cat(pred_parts, dim=1)
+    def _predict(self, batch_x):
+        return self._target(self.model(batch_x)["pred"])
 
     def forward(self, batch_x, batch_y=None, **kwargs):
-        if self.test_seq > self.aft_seq_length and batch_y is None:
-            return self._rolling_prediction(batch_x)
-
-        pred_y, _ = self._inference(batch_x, batch_y, return_loss=False)
-        pred_y = pred_y[:, :, self.label_idx[0] : self.label_idx[1], :, :]
-        if self.test_seq < pred_y.shape[1]:
-            pred_y = pred_y[:, : self.test_seq]
-        return pred_y
+        if self.test_seq <= self.aft_seq_length:
+            return self._predict(batch_x)[:, :self.test_seq]
+        if len(self.configs.out_category) != len(self.configs.in_category):
+            raise ValueError("Rolling prediction requires matching input and output channels.")
+        predictions = []
+        for _ in range(0, self.test_seq, self.aft_seq_length):
+            frames = self._predict(batch_x)
+            predictions.append(frames)
+            batch_x = torch.cat((batch_x, frames), dim=1)[:, -self.pre_seq_length:]
+        return torch.cat(predictions, dim=1)[:, :self.test_seq]
 
     def configure_optimizers(self):
-        optimizer = optim.Adam(
-            self.model.parameters(),
-            lr=self.configs.learning_rate,
-            weight_decay=self.configs.weight_decay,
-        )
-        if CosineLRScheduler is None:
-            raise ImportError("PhyDNet requires timm CosineLRScheduler")
-        scheduler = CosineLRScheduler(
-            optimizer,
-            t_initial=self.configs.epoch,
-            lr_min=self.configs.lr_min,
-            warmup_t=self.configs.warmup_t,
-            t_in_epochs=True,
-            k_decay=self.configs.k_decay,
-        )
-        self._last_configured_optimizer = optimizer
-        return {
-            "optimizer": optimizer,
-            "lr_scheduler": {"scheduler": scheduler, "interval": "epoch"},
-        }
+        return configure_training(self)
+
+    def backward(self, loss, *args, **kwargs):
+        # AdaHessian computes Hessian-vector products from parameter gradients.
+        if getattr(self.configs, "optimizer", "").lower().split("_")[-1] == "adahessian":
+            kwargs["create_graph"] = True
+        super().backward(loss, *args, **kwargs)
 
     def lr_scheduler_step(self, scheduler, metric):
-        if CosineLRScheduler is not None and isinstance(scheduler, CosineLRScheduler):
-            trainer = self.__dict__.get("_trainer")
-            current_epoch = getattr(trainer, "current_epoch", 0)
-            scheduler.step(epoch=current_epoch)
-            return
-
-        if metric is None:
+        if isinstance(scheduler, OneCycleLR):
             scheduler.step()
         else:
-            scheduler.step(metric)
+            scheduler.step(epoch=self.current_epoch)
 
     def training_step(self, batch, batch_idx):
-        batch_x, batch_y = batch
-        teacher_forcing_ratio = np.maximum(0, 1 - self.current_epoch * 0.003)
-        output = self.model(batch_x, batch_y, self.constraints.to(batch_x.device), teacher_forcing_ratio)
-        loss = output["loss"]
-        return {
-            "loss": loss,
-            "train_loss": loss.detach(),
-            "batch_size": batch_x.shape[0],
-        }
+        batch_x, batch_y, _ = self.unpack_batch(batch)
+        ratio = max(0.0, 1.0 - self.current_epoch * 0.003)
+        loss = self.model(batch_x, batch_y, self.constraints, ratio)["loss"]
+        return {"loss": loss, "train_loss": loss.detach(), "batch_size": batch_x.shape[0]}
 
     def validation_step(self, batch, batch_idx):
-        batch_x, batch_y = batch
-        pred_full, loss = self._inference(batch_x, batch_y, return_loss=True)
-        pred = pred_full[:, :, self.label_idx[0] : self.label_idx[1], :, :]
-        label = batch_y[:, :, self.label_idx[0] : self.label_idx[1], :, :]
+        batch_x, batch_y, _ = self.unpack_batch(batch)
+        pred = self._predict(batch_x)
+        label = self._target(batch_y)
+        loss = torch.nn.functional.mse_loss(pred, label)
         return {
-            "val_loss": loss.detach(),
-            "batch_size": batch_x.shape[0],
-            "output": pred.detach(),
-            "label": label.detach(),
+            "val_loss": loss.detach(), "batch_size": batch_x.shape[0],
+            "output": pred.detach(), "label": label.detach(),
         }
+
+    def _target(self, frames):
+        if frames.shape[2] == len(self.configs.in_category):
+            return frames[:, :, slice(*self.label_idx)]
+        return frames
 
 
 if __name__ == "__main__":
     torch.manual_seed(0)
-    np.random.seed(0)
+    import random
+    random.seed(0)
 
     def build_debug_configs():
         debug_dir = Path(__file__).resolve().parent / "_debug"
@@ -191,7 +100,7 @@ if __name__ == "__main__":
                 "metric": {"mean": [[[[[0.0]]]]], "std": [[[[[1.0]]]]]},
             },
             threshold=[[0.5]],
-            metrics=["mae"],
+            metrics=["mae", "mse"],
             obj_dir=str(debug_dir),
             save_interval=1,
         )

@@ -3,45 +3,7 @@ import numpy as np
 from torch import nn
 from torch.nn import functional as F
 
-try:
-    from ..Model_system import distribute_model_layers
-except ImportError:
-    from models.Model_system import distribute_model_layers
 
-class Main(nn.Module):
-
-    def __init__(self, configs, device):
-        super(Main, self).__init__()
-        self.configs = configs
-        self.device = device
-        self.model = MMVP_Model(self.configs)
-        self.pre_seq_length = self.configs["total_seq"][0]
-        self.aft_seq_length = self.configs["total_seq"][1]
-
-    def forward(self, batch_x, batch_y=None):
-        if self.aft_seq_length == self.pre_seq_length:
-            pred_y = self.model(batch_x)["pred"]
-        elif self.aft_seq_length < self.pre_seq_length:
-            pred_y = self.model(batch_x)["pred"]
-            pred_y = pred_y[:, : self.aft_seq_length]
-        elif self.aft_seq_length > self.pre_seq_length:
-            pred_y = []
-            d = self.aft_seq_length // self.pre_seq_length
-            m = self.aft_seq_length % self.pre_seq_length
-            
-            cur_seq = batch_x.clone()
-            for _ in range(d):
-                cur_seq = self.model(cur_seq)["pred"]
-                pred_y.append(cur_seq)
-
-            if m != 0:
-                cur_seq = self.model(cur_seq)["pred"]
-                pred_y.append(cur_seq[:, :m])
-            
-            pred_y = torch.cat(pred_y, dim=1)
-
-        return pred_y
-    
 class MMVP_Model(nn.Module):
     def __init__(self, configs):
         super(MMVP_Model, self).__init__()
@@ -49,6 +11,8 @@ class MMVP_Model(nn.Module):
         self.configs = configs
 
         T = configs["total_seq"][0]
+        if T < 2:
+            raise ValueError("MMVP needs at least two observed frames to estimate motion.")
         C = len(configs["in_category"])
         H, W = configs["img_size"][0], configs["img_size"][1]
         downsample_ratio = [int(x) for x in configs["downsample_setting"].split(',')]
@@ -84,6 +48,8 @@ class MMVP_Model(nn.Module):
         self.enhance = ImageEnhancer(C_in=C, hid_S=hid_S, downsample_scale=downsample_ratio, rrdb_enhance_num=configs["rrdb_enhance_num"])
 
     def forward(self, x_raw, **kwargs):
+        # Exclude any appended labels before the encoder and its batch normalization.
+        x_raw = x_raw[:, :self.pre_seq_length]
         B, T, C, H, W = x_raw.shape
         x_raw = x_raw.reshape(B*T, C, H, W)
         x_raw = self.unshuffle(x_raw)
@@ -601,16 +567,6 @@ class PredictModel(nn.Module):
         self.out_conv = nn.Conv2d(hidden_len, 1, kernel_size=3, padding=1, bias=False)
         self.softmax = nn.Softmax(dim=-1)
         self.sigmoid = nn.Sigmoid()
-        self._layer_devices = None
-
-    def _get_layer_groups(self, devices):
-        main_dev, hid_dev = devices[0], devices[1]
-        return [
-            (self.conv1, main_dev),
-            (self.predictor, hid_dev),
-            (self.fuse_conv, main_dev),
-            (self.out_conv, main_dev),
-        ]
 
     def res_interpolate(self,in_tensor,template_tensor):
         '''
@@ -623,11 +579,6 @@ class PredictModel(nn.Module):
         return out_tensor
 
     def forward(self,matrix_seq, softmax=False, res=None):
-        distribute_model_layers(self, self.configs, matrix_seq.device)
-        main_dev = self._layer_devices[0]
-        hid_dev = self._layer_devices[1]
-        matrix_seq = matrix_seq.to(main_dev, non_blocking=True)
-
         B,T,hw,window_size = matrix_seq.size()
 
         matrix_seq = matrix_seq.reshape(-1,hw,self.mx_h,self.mx_w) # (BT,hw,hw)
@@ -636,14 +587,13 @@ class PredictModel(nn.Module):
         x = self.conv1(matrix_seq)
         x = x.reshape(B,T,hw,-1,self.mx_h,self.mx_w)
         x = x.permute(0,2,1,3,4,5).reshape(B*hw,T,-1,self.mx_h,self.mx_w)
-        x = x.to(hid_dev, non_blocking=True)
         emb = self.predictor(x)
 
-        emb = emb.reshape(B*hw*self.fut_len,-1,self.mx_h,self.mx_w).to(main_dev, non_blocking=True)
+        emb = emb.reshape(B*hw*self.fut_len,-1,self.mx_h,self.mx_w).to(matrix_seq.device, non_blocking=True)
         res_emb = emb.clone()
         if res is not None:
             template = emb.clone().reshape(B,hw,emb.shape[1],-1).permute(0,2,1,3)
-            in_tensor = res.to(main_dev, non_blocking=True).clone().reshape(B,hw//4,emb.shape[1],-1).permute(0,2,1,3)
+            in_tensor = res.to(matrix_seq.device, non_blocking=True).clone().reshape(B,hw//4,emb.shape[1],-1).permute(0,2,1,3)
             
             res_tensor = self.res_interpolate(in_tensor,template).permute(0,2,1,3).reshape(emb.shape)
             

@@ -1,40 +1,10 @@
-import torch
-import torch.nn as nn
-from numpy import *
-from numpy.linalg import *
-from scipy.special import factorial
+import random
 from functools import reduce
 
-try:
-    from ..Model_system import distribute_model_layers
-except ImportError:
-    from models.Model_system import distribute_model_layers
-
-
-class Main(nn.Module):
-
-    def __init__(self, configs, device):
-        super(Main, self).__init__()
-        self.configs = configs
-        self.device = device
-        self.model = PhyDNet_Model(self.configs, self.device)
-        self.pre_seq_length = self.configs["total_seq"][0]
-        self.aft_seq_length = self.configs["total_seq"][1]
-
-    def forward(self, batch_x, batch_y=None):
-        for ei in range(self.pre_seq_length - 1):
-            _, _, output_image, _, _  = \
-                self.model.encoder(batch_x[:,ei,:,:,:], (ei==0))
-            
-            decoder_input = batch_x[:,-1,:,:,:]
-            predictions = []
-
-            for di in range(self.aft_seq_length):
-                _, _, output_image, _, _ = self.model.encoder(decoder_input, False, False)
-                decoder_input = output_image
-                predictions.append(output_image)
-
-            return torch.stack(predictions, dim=1)
+import numpy as np
+import torch
+import torch.nn as nn
+from scipy.special import factorial
 
 
 class PhyDNet_Model(nn.Module):
@@ -65,57 +35,40 @@ class PhyDNet_Model(nn.Module):
         self.k2m = K2M([7,7])
 
         self.criterion = nn.MSELoss()
-        self._layer_devices = None
 
-    def _get_layer_groups(self, devices):
-        main_dev, hid_dev = devices[0], devices[1]
-        return [
-            (self.encoder.encoder_E, main_dev),
-            (self.encoder.encoder_Ep, main_dev),
-            (self.encoder.decoder_Dp, main_dev),
-            (self.encoder.decoder_D, main_dev),
-            (self.phycell, main_dev),
-            (self.k2m, main_dev),
-            (self.encoder.encoder_Er, hid_dev),
-            (self.encoder.decoder_Dr, hid_dev),
-            (self.convcell, hid_dev),
-        ]
+    def forward(self, input_tensor, target_tensor=None, constraints=None, teacher_forcing_ratio=0.0):
+        supervised = target_tensor is not None
+        label = slice(*self.configs["label_idx"])
+        loss = input_tensor.new_zeros(()) if supervised else None
+        for t in range(self.pre_seq_length - 1):
+            _, _, image, _, _ = self.encoder(input_tensor[:, t], t == 0)
+            if supervised:
+                loss = loss + self.criterion(image[:, label], input_tensor[:, t + 1, label])
 
-    def forward(self, input_tensor, target_tensor, constraints, teacher_forcing_ratio=0.0):
-        distribute_model_layers(self, self.configs, input_tensor.device)
-        layer_devices = self._layer_devices or (torch.device(input_tensor.device), torch.device(input_tensor.device))
-        main_dev = layer_devices[0]
-        input_tensor = input_tensor.to(main_dev, non_blocking=True)
-        target_tensor = target_tensor.to(main_dev, non_blocking=True)
-        constraints = constraints.to(main_dev, non_blocking=True)
-        loss = 0
-        for ei in range(self.pre_seq_length - 1):
-            _, _, output_image, _, _ = self.encoder(input_tensor[:,ei,:,:,:], (ei==0))
-            loss += self.criterion(output_image, input_tensor[:,ei+1,:,:,:])
-
-        decoder_input = input_tensor[:,-1,:,:,:]
+        frame = input_tensor[:, -1]
         predictions = []
-        use_teacher_forcing = True if random.random() < teacher_forcing_ratio else False
-        for di in range(self.aft_seq_length):
-            _, _, output_image, _, _ = self.encoder(decoder_input)
-            target = target_tensor[:,di,:,:,:]
-            predictions.append(output_image)
-            loss += self.criterion(output_image, target)
-            if use_teacher_forcing:
-                decoder_input = target
-            else:
-                decoder_input = output_image
+        teacher_forcing = supervised and random.random() < teacher_forcing_ratio
+        for t in range(self.aft_seq_length):
+            first = self.pre_seq_length == 1 and t == 0
+            _, _, frame, _, _ = self.encoder(frame, first)
+            predictions.append(frame)
+            if supervised:
+                target = target_tensor[:, t]
+                full = target.shape[1] == frame.shape[1]
+                loss = loss + self.criterion(frame[:, label], target[:, label] if full else target)
+                if teacher_forcing:
+                    if full:
+                        frame = target
+                    else:
+                        frame = frame.clone()
+                        frame[:, label] = target
 
-        for b in range(0, self.encoder.phycell.cell_list[0].input_dim):
-            filters = self.encoder.phycell.cell_list[0].F.conv1.weight[:,b,:,:]
-            m = self.k2m(filters.double()).float()
-            loss += self.criterion(m, constraints)
-
-        predictions = torch.stack(predictions, dim=1)
-
-        return {"pred" : predictions, "loss": loss}
-
-
+        if supervised:
+            kernels = self.phycell.cell_list[0].F.conv1.weight
+            for filters in kernels.unbind(dim=1):
+                moments = self.k2m(filters.double()).float()
+                loss = loss + self.criterion(moments, constraints.to(moments.device))
+        return {"pred": torch.stack(predictions, dim=1), "loss": loss}
 
 
 class PhyCell_Cell(nn.Module):
@@ -170,22 +123,21 @@ class PhyCell(nn.Module):
         
        
     def forward(self, input_, first_timestep=False):  # input_ [batch_size, 1, channels, width, height]
-        batch_size = input_.data.size()[0]
-        if (first_timestep):   
-            self.initHidden(batch_size)  # init Hidden at each forward start
+        batch_size = input_.size(0)
+        if first_timestep:
+            self.initHidden(batch_size, input_.device)  # init Hidden at each forward start
         for j, cell in enumerate(self.cell_list):
-            self.H[j] = self.H[j].to(input_.device)
             if j==0:  # bottom layer
                 self.H[j] = cell(input_, self.H[j])
             else:
                 self.H[j] = cell(self.H[j-1],self.H[j])
         return self.H, self.H
     
-    def initHidden(self, batch_size):
+    def initHidden(self, batch_size, device):
         self.H = [] 
         for i in range(self.n_layers):
             self.H.append(torch.zeros(
-                batch_size, self.input_dim, self.input_shape[0], self.input_shape[1]).to(self.device))
+                batch_size, self.input_dim, self.input_shape[0], self.input_shape[1], device=device))
 
     def setHidden(self, H):
         self.H = H
@@ -251,7 +203,6 @@ class PhyD_ConvLSTM(nn.Module):
         cell_list = []
         for i in range(0, self.n_layers):
             cur_input_dim = self.input_dim if i == 0 else self.hidden_dims[i-1]
-            print('layer ', i, 'input dim ', cur_input_dim, ' hidden dim ', self.hidden_dims[i])
             cell_list.append(PhyD_ConvLSTM_Cell(input_shape=self.input_shape,
                                                 input_dim=cur_input_dim,
                                                 hidden_dim=self.hidden_dims[i],
@@ -259,25 +210,23 @@ class PhyD_ConvLSTM(nn.Module):
         self.cell_list = nn.ModuleList(cell_list)
 
     def forward(self, input_, first_timestep=False): # input_ [batch_size, 1, channels, width, height]
-        batch_size = input_.data.size()[0]
-        if (first_timestep):   
-            self.initHidden(batch_size) # init Hidden at each forward start
+        batch_size = input_.size(0)
+        if first_timestep:
+            self.initHidden(batch_size, input_.device) # init Hidden at each forward start
         for j, cell in enumerate(self.cell_list):
-            self.H[j] = self.H[j].to(input_.device)
-            self.C[j] = self.C[j].to(input_.device)
             if j==0: # bottom layer
                 self.H[j], self.C[j] = cell(input_, (self.H[j],self.C[j]))
             else:
                 self.H[j], self.C[j] = cell(self.H[j-1],(self.H[j],self.C[j]))
         return (self.H,self.C) , self.H   # (hidden, output)
     
-    def initHidden(self,batch_size):
+    def initHidden(self, batch_size, device):
         self.H, self.C = [],[]  
         for i in range(self.n_layers):
             self.H.append(torch.zeros(
-                batch_size, self.hidden_dims[i], self.input_shape[0], self.input_shape[1]).to(self.device))
+                batch_size, self.hidden_dims[i], self.input_shape[0], self.input_shape[1], device=device))
             self.C.append(torch.zeros(
-                batch_size, self.hidden_dims[i], self.input_shape[0], self.input_shape[1]).to(self.device))
+                batch_size, self.hidden_dims[i], self.input_shape[0], self.input_shape[1], device=device))
     
     def setHidden(self, hidden):
         H,C = hidden
@@ -453,10 +402,10 @@ class _MK(nn.Module):
         assert len(shape) > 0
         j = 0
         for l in shape:
-            M.append(zeros((l,l)))
+            M.append(np.zeros((l,l)))
             for i in range(l):
-                M[-1][i] = ((arange(l)-(l-1)//2)**i)/factorial(i)
-            invM.append(inv(M[-1]))
+                M[-1][i] = ((np.arange(l)-(l-1)//2)**i)/factorial(i)
+            invM.append(np.linalg.inv(M[-1]))
             self.register_buffer('_M'+str(j), torch.from_numpy(M[-1]))
             self.register_buffer('_invM'+str(j), torch.from_numpy(invM[-1]))
             j += 1
@@ -475,7 +424,7 @@ class _MK(nn.Module):
     def _packdim(self, x):
         assert x.dim() >= self.dim()
         if x.dim() == self.dim():
-            x = x[newaxis,:]
+            x = x.unsqueeze(0)
         x = x.contiguous()
         x = x.view([-1,]+list(x.size()[-self.dim():]))
         return x

@@ -1,56 +1,39 @@
 import torch
 from torch import nn
-from timm.models.layers import DropPath, trunc_normal_
-from .utils import (reshape_patch, reshape_patch_back)
 
-try:
-    from ..Model_system import distribute_model_layers
-except ImportError:
-    from models.Model_system import distribute_model_layers
+from .loss import sequence_loss
+from .utils import reshape_patch, reshape_patch_back
 
 
-class Main(nn.Module):
+class ScheduledSamplingWrapper(nn.Module):
+    """Pack channel-last patches and provide a history-only inference mask."""
 
-    def __init__(self, configs, device):
-        super(Main, self).__init__()
-        self.configs = configs
-        self.device = device
-        self.label_idx = configs["label_idx"]
-        self.model = self.get_model()
-        self.pre_seq_length = self.configs["total_seq"][0]
-        self.aft_seq_length = self.configs["total_seq"][1]
-        self.img_channel = len(self.configs["in_category"])
-        self.img_height = self.configs["img_size"][0]
-        self.img_width = self.configs["img_size"][1]
+    def __init__(self, configs):
+        super().__init__()
+        self.pre, self.aft = configs["total_seq"]
+        self.label = slice(*configs["label_idx"])
+        self.patch_size = configs["patch_size"]
+        self.reverse = configs.get("reverse_scheduled_sampling", 0)
+        hidden = [int(width) for width in configs["num_hidden"].split(",")]
+        self.core_model = MIM_Model(len(hidden), hidden, configs)
 
-    def get_model(self):
-        num_hidden = [int(x) for x in self.configs["num_hidden"].split(',')]
-        num_layers = len(num_hidden)
-        return MIM_Model(num_layers, num_hidden, self.configs)
+    def forward(self, batch_x, batch_y=None, real_input_flag=None, return_loss=False):
+        batch, _, channels, height, width = batch_x.shape
+        if real_input_flag is None:
+            length = self.pre + self.aft - 2 if self.reverse else self.aft - 1
+            real_input_flag = batch_x.new_zeros(batch, length, 1, 1, 1)
+            if self.reverse:
+                real_input_flag[:, :self.pre - 1] = 1
+        if batch_y is None:
+            batch_y = batch_x.new_zeros(batch, self.aft, channels, height, width)
+        elif batch_y.shape[2] != channels:
+            future = batch_x.new_zeros(batch, self.aft, channels, height, width)
+            future[:, :, self.label] = batch_y
+            batch_y = future
+        frames = torch.cat((batch_x, batch_y), dim=1).permute(0, 1, 3, 4, 2).contiguous()
+        frames = reshape_patch(frames, self.patch_size)
+        return self.core_model(frames, real_input_flag, return_loss=return_loss)
 
-    def forward(self, batch_x, batch_y, **kwargs):
-        # reverse schedule sampling
-        if self.configs["reverse_scheduled_sampling"] == 1:
-            mask_input = 1
-        else:
-            mask_input = self.pre_seq_length
-        # preprocess
-        test_ims = torch.cat([batch_x, batch_y], dim=1).permute(0, 1, 3, 4, 2).contiguous()
-        test_dat = reshape_patch(test_ims, self.configs["patch_size"])
-
-        real_input_flag = torch.zeros(
-            (batch_x.shape[0],
-            sum(self.configs["total_seq"]) - mask_input - 1,
-            self.img_height // self.configs["patch_size"],
-            self.img_width // self.configs["patch_size"],
-            self.configs["patch_size"] ** 2 * self.img_channel)).to(batch_x.device)
-            
-        if self.configs["reverse_scheduled_sampling"] == 1:
-            real_input_flag[:, :self.pre_seq_length - 1, :, :] = 1.0
-
-        img_gen = self.model(test_dat, real_input_flag, return_loss=False)
-        return  img_gen['pred']
-    
 
 class MIM_Model(nn.Module):
     r"""MIM Model
@@ -96,28 +79,25 @@ class MIM_Model(nn.Module):
             
         self.stlstm_layer = nn.ModuleList(stlstm_layer)
         self.stlstm_layer_diff = nn.ModuleList(stlstm_layer_diff)
-        self.cell_list = nn.ModuleList([self.stlstm_layer, self.stlstm_layer_diff])
         self.conv_last = nn.Conv2d(num_hidden[num_layers - 1], self.frame_channel,
                                    kernel_size=1, stride=1, padding=0, bias=False)
-        self._layer_devices = None
 
-    def _get_layer_groups(self, devices):
-        main_dev, hid_dev = devices[0], devices[1]
-        return [
-            (self.cell_list, hid_dev),
-            (self.conv_last, main_dev),
-        ]
+    def _load_from_state_dict(self, state_dict, prefix, *args, **kwargs):
+        # Earlier checkpoints registered both layer lists twice under cell_list.
+        for index, name in enumerate(("stlstm_layer", "stlstm_layer_diff")):
+            alias = f"{prefix}cell_list.{index}."
+            for key in list(state_dict):
+                if key.startswith(alias):
+                    state_dict.setdefault(prefix + name + "." + key[len(alias):], state_dict.pop(key))
+        super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)
 
     def forward(self, frames_tensor, mask_true, **kwargs):
+        # MIMS memory belongs to a sequence, never to the next minibatch.
+        for layer in self.stlstm_layer[1:]:
+            layer.convlstm_c = None
         # [batch, length, height, width, channel] -> [batch, length, channel, height, width]
-        distribute_model_layers(self, self.configs, frames_tensor.device)
-        devices = self._layer_devices
-        assert devices is not None
-        main_dev = devices[0]
-        hid_dev = devices[1]
-
-        frames = frames_tensor.permute(0, 1, 4, 2, 3).contiguous().to(hid_dev, non_blocking=True)
-        mask_true = mask_true.permute(0, 1, 4, 2, 3).contiguous().to(hid_dev, non_blocking=True)
+        frames = frames_tensor.permute(0, 1, 4, 2, 3).contiguous()
+        mask_true = mask_true.permute(0, 1, 4, 2, 3).contiguous()
 
         batch = frames.shape[0]
         height = frames.shape[3]
@@ -131,14 +111,14 @@ class MIM_Model(nn.Module):
 
         for i in range(self.num_layers):
             zeros = torch.zeros(
-                [batch, self.num_hidden[i], height, width], device=hid_dev)
+                [batch, self.num_hidden[i], height, width], device=frames_tensor.device)
             h_t.append(zeros)
             c_t.append(zeros)
             hidden_state_diff.append(None)
             cell_state_diff.append(None)
 
         st_memory = torch.zeros(
-            [batch, self.num_hidden[0], height, width], device=hid_dev)
+            [batch, self.num_hidden[0], height, width], device=frames_tensor.device)
 
         for t in range(self.pre_seq_length + self.aft_seq_length - 1):
             # reverse schedule sampling
@@ -171,14 +151,17 @@ class MIM_Model(nn.Module):
                 h_t[i], c_t[i], st_memory = self.stlstm_layer[i](
                     h_t[i - 1], hidden_state_diff[i-1], h_t[i], c_t[i], st_memory)
 
-            x_gen = self.conv_last(h_t[self.num_layers - 1].to(main_dev, non_blocking=True)).to(hid_dev, non_blocking=True)
+            x_gen = self.conv_last(h_t[self.num_layers - 1])
             next_frames.append(x_gen)
 
         # [length, batch, channel, height, width] -> [batch, length, height, width, channel]
         next_frames = torch.stack(next_frames, dim=0).permute(1, 0, 3, 4, 2).contiguous()
-        next_frames = reshape_patch_back(next_frames, self.configs["patch_size"])
-        pred_y = next_frames[:, -self.aft_seq_length:].permute(0, 1, 4, 2, 3).contiguous()[:, :, self.label_idx[0]:self.label_idx[1], :, :]
-        return {'pred': pred_y}
+        loss = None
+        if kwargs.get("return_loss", False):
+            loss = sequence_loss(next_frames, frames_tensor[:, 1:], self.configs)
+        future = reshape_patch_back(next_frames[:, -self.aft_seq_length:], self.configs["patch_size"])
+        future = future.permute(0, 1, 4, 2, 3).contiguous()
+        return {"pred": future[:, :, slice(*self.label_idx)], "loss": loss}
     
 
 class MIMBlock(nn.Module):

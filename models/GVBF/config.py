@@ -3,6 +3,7 @@ class GVBF_Config:
         self.model_config = self.conf_choise(config_name)
 
     def conf_choise(self, name):
+        name = name or "flow"
         if name == "flow":
             config = {
                 "learning_rate": 1e-4,

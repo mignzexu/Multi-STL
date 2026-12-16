@@ -6,21 +6,18 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import torch
-from torch import optim
-
-try:
-    from timm.scheduler.cosine_lr import CosineLRScheduler
-except ImportError:
-    CosineLRScheduler = None
+from torch.optim.lr_scheduler import OneCycleLR
 
 if __package__ in (None, ""):
     PROJECT_ROOT = Path(__file__).resolve().parents[2]
     if str(PROJECT_ROOT) not in sys.path:
         sys.path.insert(0, str(PROJECT_ROOT))
     from models.Model_system import System
+    from models.SimVP_IncepU.utils import configure_training
     IncepU_Model = importlib.import_module("IncepU_model").IncepU_Model
 else:
     from ..Model_system import System
+    from .utils import configure_training
     from .IncepU_model import IncepU_Model
 
 
@@ -34,105 +31,49 @@ class Model(System):
     def _predict(self, batch_x):
         return self.model(batch_x)["pred"]
 
+    def _predict_horizon(self, batch_x, horizon):
+        step = min(self.pre_seq_length, self.aft_seq_length)
+        if horizon <= step:
+            pred_y = self._predict(batch_x)
+            return pred_y if horizon == self.pre_seq_length else pred_y[:, :horizon]
+        if len(self.configs.out_category) != len(self.configs.in_category):
+            raise ValueError("输入输出通道一致才能滚动预测。")
+        preds = []
+        cur_seq = batch_x
+        remaining = horizon
+        while remaining > 0:
+            out_seq = self._predict(cur_seq)[:, :step]
+            take = min(step, remaining)
+            preds.append(out_seq[:, :take])
+            remaining -= take
+            if remaining > 0:
+                if step == self.pre_seq_length:
+                    cur_seq = out_seq
+                else:
+                    cur_seq = torch.cat((cur_seq[:, step:], out_seq), dim=1)
+        return torch.cat(preds, dim=1)
+
     def forward(self, batch_x, batch_y=None, **kwargs):
-        if self.test_seq > self.aft_seq_length:
-            if len(self.configs.out_category) != len(self.configs.in_category):
-                raise ValueError("输入输出通道一致才能滚动预测。")
-            return self._rollout(batch_x)
-
-        pred_y = self._predict(batch_x)
-        if self.test_seq < self.aft_seq_length:
-            pred_y = pred_y[:, :self.test_seq]
-
-        return pred_y
-
-    def _rollout(self, batch_x):
-        if self.pre_seq_length < self.aft_seq_length:
-            pred_y = []
-            repeats = self.test_seq // self.pre_seq_length
-            remainder = self.test_seq % self.pre_seq_length
-            cur_seq = batch_x.clone()
-
-            for _ in range(repeats):
-                cur_seq = self._predict(cur_seq)[:, :self.pre_seq_length]
-                pred_y.append(cur_seq)
-
-            if remainder != 0:
-                cur_seq = self._predict(cur_seq)
-                pred_y.append(cur_seq[:, :remainder])
-
-            return torch.cat(pred_y, dim=1)
-
-        if self.pre_seq_length > self.aft_seq_length:
-            pred_y = []
-            repeats = self.test_seq // self.aft_seq_length
-            remainder = self.test_seq % self.aft_seq_length
-            differ = self.pre_seq_length - self.aft_seq_length
-            in_seq = batch_x.clone()
-
-            for _ in range(repeats):
-                out_seq = self._predict(in_seq)
-                pred_y.append(out_seq)
-                in_seq = torch.cat((in_seq[:, differ:], out_seq), dim=1)
-
-            if remainder != 0:
-                out_seq = self._predict(in_seq)
-                pred_y.append(out_seq[:, :remainder])
-
-            return torch.cat(pred_y, dim=1)
-
-        pred_y = []
-        repeats = self.test_seq // self.pre_seq_length
-        remainder = self.test_seq % self.pre_seq_length
-        cur_seq = batch_x.clone()
-
-        for _ in range(repeats):
-            cur_seq = self._predict(cur_seq)
-            pred_y.append(cur_seq)
-
-        if remainder != 0:
-            cur_seq = self._predict(cur_seq)
-            pred_y.append(cur_seq[:, :remainder])
-
-        return torch.cat(pred_y, dim=1)
+        return self._predict_horizon(batch_x, self.test_seq)
 
     def configure_optimizers(self):
-        optimizer = optim.Adam(
-            self.model.parameters(),
-            lr=self.configs.learning_rate,
-            weight_decay=self.configs.weight_decay,
-        )
-        if CosineLRScheduler is None:
-            raise ImportError("SimVP_IncepU requires timm CosineLRScheduler")
-        scheduler = CosineLRScheduler(
-            optimizer,
-            t_initial=self.configs.epoch,
-            lr_min=self.configs.lr_min,
-            warmup_t=self.configs.warmup_t,
-            t_in_epochs=True,
-            k_decay=self.configs.k_decay,
-        )
-        self._last_configured_optimizer = optimizer
-        return {
-            "optimizer": optimizer,
-            "lr_scheduler": {"scheduler": scheduler, "interval": "epoch"},
-        }
+        return configure_training(self)
+
+    def backward(self, loss, *args, **kwargs):
+        # AdaHessian computes Hessian-vector products from parameter gradients.
+        if getattr(self.configs, "optimizer", "").lower().split("_")[-1] == "adahessian":
+            kwargs["create_graph"] = True
+        super().backward(loss, *args, **kwargs)
 
     def lr_scheduler_step(self, scheduler, metric):
-        if CosineLRScheduler is not None and isinstance(scheduler, CosineLRScheduler):
-            trainer = self.__dict__.get("_trainer")
-            current_epoch = getattr(trainer, "current_epoch", 0)
-            scheduler.step(epoch=current_epoch)
-            return
-
-        if metric is None:
+        if isinstance(scheduler, OneCycleLR):
             scheduler.step()
         else:
-            scheduler.step(metric)
+            scheduler.step(epoch=self.current_epoch)
 
     def training_step(self, batch, batch_idx):
-        batch_x, batch_y = batch
-        pred = self.model(batch_x)["pred"]
+        batch_x, batch_y, _ = self.unpack_batch(batch)
+        pred = self._predict_horizon(batch_x, self.aft_seq_length)
         label = batch_y[:, :, self.label_idx[0]:self.label_idx[1], :, :]
         loss = self.criterion(pred, label)
         return {
@@ -142,8 +83,8 @@ class Model(System):
         }
 
     def validation_step(self, batch, batch_idx):
-        batch_x, batch_y = batch
-        pred = self.model(batch_x)["pred"]
+        batch_x, batch_y, _ = self.unpack_batch(batch)
+        pred = self._predict_horizon(batch_x, self.aft_seq_length)
         label = batch_y[:, :, self.label_idx[0]:self.label_idx[1], :, :]
         loss = self.criterion(pred, label)
         return {
@@ -177,6 +118,10 @@ if __name__ == "__main__":
             drop=0.0,
             drop_path=0.0,
             learning_rate=5e-4,
+            lr_min=1e-6,
+            warmup_t=0,
+            warmup_lr_init=1e-5,
+            k_decay=1.0,
             weight_decay=0.0,
             epoch=1,
             batch_size=2,
@@ -186,7 +131,7 @@ if __name__ == "__main__":
                 "metric": {"mean": [[[[[0.0]]]]], "std": [[[[[1.0]]]]]},
             },
             threshold=[[0.5]],
-            metrics=["mae"],
+            metrics=["mae", "mse"],
             obj_dir=str(debug_dir),
         )
 

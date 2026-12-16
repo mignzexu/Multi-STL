@@ -1,46 +1,7 @@
 import torch
-import math 
 from torch import nn
 from timm.models.layers import DropPath, trunc_normal_
 
-try:
-    from ..Model_system import distribute_model_layers
-except ImportError:
-    from models.Model_system import distribute_model_layers
-
-class Main(nn.Module):
-
-    def __init__(self, configs, device):
-        super(Main, self).__init__()
-        self.configs = configs
-        self.device = device
-        self.model = gSTA_Model(self.configs)
-        self.pre_seq_length = self.configs["total_seq"][0]
-        self.aft_seq_length = self.configs["total_seq"][1]
-
-    def forward(self, batch_x, batch_y=None):
-        if self.aft_seq_length == self.pre_seq_length:
-            pred_y = self.model(batch_x)["pred"]
-        elif self.aft_seq_length < self.pre_seq_length:
-            pred_y = self.model(batch_x)["pred"]
-            pred_y = pred_y[:, : self.aft_seq_length]
-        elif self.aft_seq_length > self.pre_seq_length:
-            pred_y = []
-            d = self.aft_seq_length // self.pre_seq_length
-            m = self.aft_seq_length % self.pre_seq_length
-            
-            cur_seq = batch_x.clone()
-            for _ in range(d):
-                cur_seq = self.model(cur_seq)["pred"]
-                pred_y.append(cur_seq)
-
-            if m != 0:
-                cur_seq = self.model(cur_seq)["pred"]
-                pred_y.append(cur_seq[:, :m])
-            
-            pred_y = torch.cat(pred_y, dim=1)
-
-        return pred_y
 
 class gSTA_Model(nn.Module):
 
@@ -67,33 +28,19 @@ class gSTA_Model(nn.Module):
         self.hid = MidMetaNet(self.T*hid_S, hid_T, N_T,
                 input_resolution=(H, W),
                 mlp_ratio=mlp_ratio, drop=drop, drop_path=drop_path)
-        self._layer_devices = None
-
-    def _get_layer_groups(self, devices):
-        main_dev, hid_dev = devices[0], devices[1]
-        return [
-            (self.enc, main_dev),
-            (self.hid, hid_dev),
-            (self.dec, main_dev),
-        ]
 
     def forward(self, x_raw, **kwargs):
-        distribute_model_layers(self, self.configs, x_raw.device)
-        main_dev = self._layer_devices[0]
-        hid_dev = self._layer_devices[1]
-        x_raw = x_raw.to(main_dev, non_blocking=True)
-
         B, T, C, H, W = x_raw.shape     #[1, 12, 1, 32, 64]
         x = x_raw.view(B*T, C, H, W)     #[12, 1, 32, 64]
 
         embed, skip = self.enc(x)
         _, C_, H_, W_ = embed.shape # [12, 32, 16, 32] 经过encoder后,元数据的通道数变为32,长宽分辨率变小为原来的一半
 
-        z = embed.view(B, T, C_, H_, W_).to(hid_dev, non_blocking=True)    # [B, 12, 32, 16, 32]
+        z = embed.view(B, T, C_, H_, W_)    # [B, 12, 32, 16, 32]
         hid = self.hid(z)   
-        hid = hid.reshape(B*T, C_, H_, W_).to(main_dev, non_blocking=True)
+        hid = hid.reshape(B*T, C_, H_, W_)
 
-        Y = self.dec(hid ,skip)
+        Y = self.dec(hid, skip)
         Y = Y.reshape(B, T, self.C_out, H, W)
         return {"pred": Y}
     
@@ -316,22 +263,7 @@ class PoolFormerBlock(nn.Module):
         x = x + self.drop_path(
             self.layer_scale_2.unsqueeze(-1).unsqueeze(-1) * self.mlp(self.norm2(x)))
         return x
-    
-class Channel_Pooling(nn.Module):   
-    def __init__(self, dim):
-        super().__init__()
-        self.avg_pool = nn.AdaptiveAvgPool2d(1)
-        self.fc = nn.Sequential(
-            nn.Linear(dim, dim, bias=False), # reduction
-            nn.ReLU(True),
-            nn.Linear(dim , dim, bias=False), # expansion
-            nn.Sigmoid()
-        )
-    def forward(self, x):
-        b, c, _, _ = x.size()
-        se_atten = self.avg_pool(x).view(b, c)
-        se_atten = self.fc(se_atten).view(b, c, 1, 1)
-        return se_atten
+
 
 class PoolFormerSubBlock(PoolFormerBlock):
     """A block of PoolFormer."""

@@ -70,9 +70,7 @@
 
 - `module` 支持精确路径（如 `"enc"`、`"hid.enc.0"`、`"dec"`）以及 `nn.Sequential` / `nn.ModuleList`
   切片语法（如 `"hid.enc[0:4]"`、`"hid.enc[4:]"`）。
-- `gSTA` 已移除旧的 `_get_layer_groups` 硬分组代码；其余 14 个老模型暂保留旧函数兼容，在
-  `-lp 0` 或被 `LayerParallel` 接管时会自动退让为同卡，后续可按 `gSTA` 试点逐个补 `layer_p.json`
-  并清理旧代码。
+- 全部 17 个经典时空基线模型（`SimVP_gSTA`、`SimVP_IncepU`、`PoolFormer`、`STPANet`、`TAU`、`MSRadar`、`ConvLSTM`、`E3DLSTM`、`MAU`、`MIM`、`MMVP`、`PerdRNNpp`、`PhyDNet`、`PredRNN`、`PredRNNv2`、`SwinLSTM`、`SwinLSTM_B`）均已移除旧 `_get_layer_groups` 代码并配置 `layer_p.json`；其余生成式/多阶段模型在 `-lp 0` 下默认单卡运行，可按需补 `layer_p.json`。
 
 ## 使用命令
 

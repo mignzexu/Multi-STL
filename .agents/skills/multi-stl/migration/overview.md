@@ -49,18 +49,30 @@ on_*_epoch_end 手动算均值、写文件          基类 hooks 自动完成
 
 多数迁移三步走：**adapt（改造模型）→ register（注册）→ 自检（测试）**。
 
-## 一页 checklist
+## 模型迁移完成前必须检查
 
 - [ ] `models/<Name>/` 职责清晰：`__init__.py` / `Model.py`（System 定制）/ `<name>_model.py`（纯 nn.Module）/ `config.py`（超参），工具函数统一进本目录 `utils.py`（不硬塞）
 - [ ] **完全自包含**：不 import `origin/`，**不在 `models/` 顶层放公共 `.py`，不跨模型目录互引**
 - [ ] `Model.py` 继承 System，实现 5 个方法，返回 dict 键完全符合契约
-- [ ] `config.py` 按形态写（无参 / 接受 `-mc` / 接受 `-mc + train_stage`）
+- [ ] 网络结构、参数量与原始实现一致。
+- [ ] 参数初始化方式及顺序与原始实现一致。
+- [ ] 前向传播及反向传播通过验证。
+- [ ] 训练和验证损失函数分别与原实现核对。
+- [ ] 优化器类型及超参数正确。
+- [ ] 调度器类型、更新频率及学习率曲线正确。
+- [ ] `config.py` 中声明的参数实际生效。
+- [ ] `-mc` 使用完整、独立的硬编码配置字典。
+- [ ] 未引入自动配置推断及配置继承机制。
+- [ ] 未在模型内部定义或覆盖 checkpoint 保存策略。
+- [ ] 最佳 checkpoint 固定由框架按 `val_mse` 选择。
 - [ ] `Instrument/models.py` 加 elif 分支（检查无重复注册）
 - [ ] 如需多卡分层：在 `models/<Name>/`（分段式在具体 `Stage*/`）新建唯一 `layer_p.json`，**保留 `nn.Sequential`/`nn.ModuleList` 不拆变量**（参考 `models/SimVP_gSTA/layer_p.json` 与 `../modules/layer_parallel.md`）
 - [ ] **全程只改动了 `models/<Name>/` 与 `Instrument/models.py` 两处**（迁移边界）
 - [ ] 数据配置 `metrics` 含 `"mse"`（框架强制）
 - [ ] 跑 `python -m pytest models/tests/ -q`（迁移契约测试）
 - [ ] 小数据冒烟：`python main.py --train -ex <name>_smoke -mod <key> -e 1 -b 1`
+- [ ] 原始源码可运行时，进行跨框架数值一致性测试。
+- [ ] 未验证的差异必须明确说明。
 
 ## 与既有文档的关系
 

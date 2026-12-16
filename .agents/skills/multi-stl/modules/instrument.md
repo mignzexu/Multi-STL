@@ -5,21 +5,14 @@
 
 ## Model_Instrument（models.py）
 
-`-mod <键>` 走 if/elif 链（小写匹配）。当前注册 **26 个唯一键**，三种形态：
+`-mod <键>` 走 if/elif 链（小写匹配）。当前注册 **34 个模型（37 个键，含别名）**，两种主流形态：
 
 | 形态 | 注册键 | 说明 |
 |---|---|---|
-| 旧式：`Config()` 无参 + `Model` 类 | gsta, msradar, stpanet, convlstm, e3dlstm, mau, mim, mmvp, predrnnpp, phydnet, poolformer, predrnn, predrnnv2, simvp_incepu, swinlstm, tau | 不支持 `-mc`，配置写死在 Config 类 |
-| 新式：`Config(model_config)` 单参 | gvbf, sbflow, drift, prediff, wind, diffwind | 支持 `-mc <名>` 选配置 |
-| 分段式：`Config(model_config, train_stage)` + `resolve_model(configs)` | archesweathergen, ladcast, tianxing_s2s, test2 | 按 `-ts Stage1/Stage2` 分发到不同 Model 实现，多段训练用 |
+| 单段式：`Config(model_config)` + `Model` 类 | gsta, msradar, stpanet, convlstm, e3dlstm, mau, mim, mmvp, predrnnpp, phydnet, poolformer, predrnn, predrnnv2, simvp_incepu, swinlstm / swinlstm_d, swinlstm_b, tau, gvbf, sbflow, drift, cef, diffcast, wind, diffwind, prediff | 统一支持 `-mc <名>`（缺省回退默认配置） |
+| 分段式：`Config(model_config, train_stage)` + `resolve_model(configs)` | cascast, duocast, ssldm_isi / sisldm_isi, weather_rf / weather-rf, archesweathergen, ladcast, tianxing_s2s, flowcast, test2 | 按 `-ts Stage1/Stage2/Stage3` 分发到对应阶段实现 |
 
-**重复注册警告**：`prediff / predrnn / predrnnv2 / simvp_incepu / swinlstm / tau`
-在文件里出现**两次**（一次旧式、一次新式）。if/elif 先到先得，**前段的旧式分支生效**。
-修改这些模型时先 grep 确认生效分支。
-
-**未注册的模型目录**：`models/` 下 CasCast、CEF、DiffCast、DuoCast、SSLDM_ISI、
-WeatherRF 有完整的 System 适配代码但**没有 CLI 键**——它们作为组件被其他模型
-import（如 `CasCast_model` 被 ArchesWeatherGen/WIND/WeatherRF 复用）。
+所有注册键均已去重，新增模型分支前仍请用文末命令确认键名唯一。
 
 `mode='train'` 时才注入模型配置；`mode='test'` 不注入（依赖 obj_config.json 快照）。
 

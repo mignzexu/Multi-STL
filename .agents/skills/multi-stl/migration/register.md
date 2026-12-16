@@ -24,31 +24,48 @@ models/<YourName>/
 - **禁止在 `models/` 顶层放公共 `.py`，禁止跨模型目录东引西引**；宁可各模型自己的 `utils.py` 存在重复，也要保证每个模型作为独立整体可随时单独优化或删除。
 - 命名注意：注册键用小写（如 `yourname`），目录可用驼峰；`-mod` 匹配时 `lower()` 后比较。
 
-## 第二步：Config 类三种形态（选一）
+## 第二步：模型超参数配置规范
+
+- `config.py` 使用顶层硬编码字典 `CONFIGS`。
+- 字典的键对应 CLI 参数 `-mc`，值为该方案的完整超参数字典。
+- 每套配置必须完整、独立，可以直接阅读和修改。
+- Config 类仅负责配置路由、默认配置选择和非法名称检查。
+- 禁止根据数据集、输入输出变量、分辨率等自动推断配置。
+- 禁止使用基础配置继承、差异配置覆盖、多层字典合并等方式。
+- 不得将框架级参数放入模型配置。
 
 ```python
-# 形态A：旧式，无参，不支持 -mc
-class X_Config:
-    def __init__(self):
-        self.model_config = {"learning_rate": 5e-3, "hidden_dim": 64, ...}
+CONFIGS = {
+    "config1": {
+        "hid_S": 32,
+        "hid_T": 256,
+        "learning_rate": 5e-3,
+        "optimizer": "adam",
+        "scheduler": "cosine",
+    },
+    "config2": {
+        "hid_S": 64,
+        "hid_T": 512,
+        "learning_rate": 1e-3,
+        "optimizer": "adamw",
+        "scheduler": "onecycle",
+    },
+}
 
-# 形态B：支持 -mc <name>（配置类内部按 config_name 分支）
-class X_Config:
-    def __init__(self, config_name):
-        self.model_config = {...}   # 按 config_name 选择超参组合
 
-# 形态C：分段式（多段训练），-mc + -ts Stage1/Stage2 联合分发
 class X_Config:
-    def __init__(self, config_name, train_stage):
-        self.model_config = {...}
+    def __init__(self, mc=None):
+        mc = mc or "config1"
+        if mc not in CONFIGS:
+            raise ValueError(f"Unknown -mc {mc!r}")
+        self.model_config = CONFIGS[mc].copy()
 ```
 
-模型超参键名自定义（learning_rate / hidden_dim...），注入后子类经
-`self.configs.<键>` 读取。
+模型超参注入后，子类通过 `self.configs.<键>` 读取。
 
 ## 第三步：Instrument/models.py 注册
 
-在 if/elif 链中加分支（形态B示例）：
+在 if/elif 链中加入对应的注册分支。
 
 ```python
 elif self.model_name == "yourname":
@@ -59,11 +76,9 @@ elif self.model_name == "yourname":
     self.model = Model
 ```
 
-**注册前必须检查重复**——`prediff/predrnn/predrnnv2/simvp_incepu/swinlstm/tau`
-已存在前后两个分支（前段旧式生效），新分支加在链尾 `else` 之前，并确认
-键名唯一（见文末验证命令）。
+**注册前必须检查重复**——新分支加在链尾 `else` 之前，并确认键名唯一（见文末验证命令）。
 
-形态C 的注册差异：`resolve_model(self.configs)` 替代 `Model`（按
+多阶段模型的注册差异：`resolve_model(self.configs)` 替代 `Model`（按
 `configs.train_stage` 动态选 Stage1/Stage2 实现），参考 `test2` /
 `archesweathergen` 分支。
 

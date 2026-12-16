@@ -11,24 +11,10 @@ PyTorch Lightning **单进程**驱动（已移除 DDP/FSDP/DeepSpeed），通过
 
 ## 黄金法则（先读，防止踩坑）
 
-1. **代码是唯一事实，README 有漂移**。模型清单以 `Instrument/models.py` 为准，
-   参数默认值以 `main.py` 为准，数据配置以 `dataset/*/configs/*.json` 为准。各文档末尾附验证命令。
-2. **工程重名会触发 `input()` 交互阻塞**（`main.py` train 分支）。非交互会话
-   （AI/CI）务必使用新的 `--ex_name`；`test2` 模型则会直接报错而非询问。
-3. **测试模式的配置来自 `work_dirs/<ex>/obj_config.json` 快照**，CLI 仅覆盖
-   `batch_size / accelerator / gpus / gpu_count / layer_parallel`。改其他 CLI 参数不会改变已训练工程的测试行为。
-4. **`-sc`/`--save_config` 不是保存配置**——它启用 GPU 占卡器（`utils/log.py`
-   `train_config`），`manual` 模式会阻塞等待 stdin 输入 `go`。AI 会话不要带 `-sc`。
-5. **数据配置的 `metrics` 必须包含 `"mse"`**，否则 `System.__init__` 直接抛错
-   （checkpoint 按 val_mse 挑选）。`"cvm"` 生成 csi/pod/far/hss 阈值数组指标。
-6. **GPU 与多卡层分配机制**：`--gpus`（物理卡号如 `"0,1"` / `"0,3"` / `"2,1"` 或 `all`）→
-   `CUDA_VISIBLE_DEVICES`（在 `import torch` **之前**设置）→ `-lp` / `--layer_parallel`
-   选择模型目录 `layer_p.json` 中的策略编号（默认 `"0"` 单卡，`"1"`+ 多卡分层，详见 `modules/layer_parallel.md`）。
-   ⚠️ 单卡/CPU 环境下若传 `-lp 1+` 会触发 `input()` 阻塞等待回车/`n`，AI 会话在单卡下务必保持默认 `-lp 0`。
-7. **模型完全自包含与迁移白名单（硬规矩）**：
-   - 每个 `models/<模型名>/` 必须是高度定制的独立整体；**除继承 `models/Model_system.py` 基类外，严禁在 `models/` 顶层新建公共 `.py` 工具文件，严禁跨模型目录东引西引**（宁可在各自模型目录内保留少量重复代码，也绝不跨模型耦合）。
-   - **目录内各文件职责严格分离**：`Model.py` 专做 `System` 框架定制，`<name>_model.py` 专写纯 `nn.Module` 网络结构，`config.py` 放超参配置，所需工具函数/兼容补丁/冻结加载器统一新建各自目录内的 **`utils.py`**（不要硬塞进 `Model.py` 或 `<name>_model.py`）。
-   - 迁移只允许改动 `models/<模型名>/` 和 `Instrument/models.py` 的注册分支，其余框架文件一律不动（详见 `migration/`）。
+1. **配置来源** 模型注册、参数默认值和数据配置分别查 `Instrument/models.py`、`main.py` 和 `dataset/*/configs/*.json`，测试以 `work_dirs/<ex>/obj_config.json` 为准，允许覆盖的参数见 `cli/test_vis.md`。
+2. **非交互运行** 训练用新工程名，禁用占卡参数 `-sc`，CPU 或单卡保持 `-lp 0`，多卡按 `--gpus` 的物理卡顺序选择匹配的 `layer_p.json` 策略。
+3. **最佳 checkpoint** 数据配置的 `metrics` 必须包含 `"mse"`，由 Trainer 统一按反标准化后的 `val_mse` 最小值选择最佳权重，模型不得配置或覆盖此规则。
+4. **模型迁移** 只改目标模型目录和 `Instrument/models.py` 对应注册分支，按 `migration/register.md` 分离文件职责，模型自包含，禁止跨模型导入或在 `models/` 顶层新增公共工具。
 
 ## 四部分导航（按任务进入，各部分内部再渐进披露）
 

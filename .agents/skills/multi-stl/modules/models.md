@@ -13,8 +13,9 @@ System 在构造时：
 - **校验数据配置 `metrics` 含 `"mse"`**，否则抛错（checkpoint 按 val_mse 选）
 
 System 同时内置多卡层分配类 **`LayerParallel`**（在 `on_fit_start` / `on_test_start` 按模型目录
-`layer_p.json` 执行分层，详见 `layer_parallel.md`）。旧版 `distribute_model_layers` /
-`resolve_manual_parallel_devices` 仅暂留给尚未迁移的 14 个老模型导入兼容（`gSTA` 已完成迁移试点）。
+`layer_p.json` 执行分层，详见 `layer_parallel.md`）。全部 17 个经典时空基线模型均已迁移至
+`LayerParallel` + `layer_p.json`；旧版 `distribute_model_layers` /
+`resolve_manual_parallel_devices` 仅保留作为向后兼容桩（仓库内已无调用方）。
 
 Hook 流程的完整解释在 `internals.md`（L3）。
 

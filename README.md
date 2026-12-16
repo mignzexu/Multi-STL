@@ -37,11 +37,11 @@ Multi-STL/
 ├── main.py                      # 统一 CLI 入口，解析参数并调度 train / test
 ├── visualization.py             # 测试预测结果可视化工具（单图 / 对比图 / GIF）
 │
-├── models/                      # 模型仓库（33 个注册键，各模型目录完全自包含）
+├── models/                      # 模型仓库（34 个模型 / 37 个注册键，各模型目录完全自包含）
 │   ├── Model_system.py          # ★ 公共基类 System（LightningModule）+ 多卡层分配类 LayerParallel
 │   ├── MIGRATION_GUIDE.md       # 模型迁移规范与模板
-│   ├── tests/                   # 迁移契约与回归单元测试
-│   ├── SimVP_gSTA/              # 默认模型（含 layer_p.json 多卡分层试点示例）
+│   ├── tests/                   # 迁移契约、OpenSTL 对齐与回归单元测试
+│   ├── SimVP_gSTA/              # 默认模型（17 个经典确定性基线均已配备 layer_p.json 与 -mc 配置）
 │   ├── FlowCast/ / CasCast/ ... # 扩散模型、流匹配与多阶段前沿气象模型（各目录自带 utils.py）
 │   └── test2/                   # 多阶段冻结复用参考原型与详细文档
 │
@@ -62,7 +62,7 @@ Multi-STL/
 ├── utils/                       # 工具库
 │   ├── cfg_up.py                # config_update：运行时配置叠加
 │   ├── metrics_v2.py            # Recorder：物理量纲 MAE/MSE/RMSE 与多阈值 CSI/POD/FAR/HSS
-│   ├── std_method.py            # Z_Score / Z_Score_SD：分块 memmap 友好标准化实现
+│   ├── std_method.py            # None_std / Z_Score / Z_Score_SD：分块 memmap 友好标准化实现
 │   ├── plot_metrics.py          # 根据 metrics.json 批量导出训练/验证指标曲线到 TPro/
 │   ├── log.py                   # train_config：GPU 显存预占守卫（由 -sc 启用）
 │   └── cfg.py                   # Logger：表格日志格式化工具
@@ -116,7 +116,7 @@ python main.py --train \
     -mod <模型键> \             # 默认 gsta，完整列表见「已集成的模型」
     -ds <数据集> \              # weatherbench（默认）或 SDweather
     -dc <数据配置> \            # 默认 test，对应 dataset/*/configs/<dc>.json
-    -mc <模型配置> \            # 可选，供支持多配置或分段训练的模型使用
+    -mc <模型配置> \            # 可选，选择 models/*/config.py 中 CONFIGS 的预置方案（如 tp_5_625 / weather）
     -ts <训练阶段> \            # 默认 Stage1，供多阶段模型路由（Stage1 / Stage2 / Stage3）
     -b <批次大小> \             # 默认 32
     -e <训练轮数> \             # 默认 200
@@ -137,7 +137,7 @@ python main.py --train \
 python main.py --test -ex <已完成训练的实验名> -b 4 --gpus "0" -lp 0 --num_workers 0 --save
 ```
 
-- 测试模式从 `work_dirs/<ex_name>/obj_config.json` 重建训练时的完整配置，仅用 CLI 覆盖 `batch_size`、`accelerator`、`gpus`、`gpu_count`、`layer_parallel`（`test2` 额外透传 `prework`/`work_dirs`/`obj_dir`/`data_dir`）。
+- 测试模式从 `work_dirs/<ex_name>/obj_config.json` 重建训练时的完整配置，仅用 CLI 覆盖 `batch_size`、`accelerator`、`gpus`、`gpu_count`、`layer_parallel`（复制/改名工程目录或切换 `-wd` 时自动同步 `work_dirs`/`ex_name`/`obj_dir`；`test2` 额外透传 `prework`/`data_dir`）。
 - 自动加载 `work_dirs/<ex_name>/model/` 下以 `epoch` 开头的最佳 Checkpoint，并将物理量纲评估指标写入 `result.json`；开启 `--save` 时按 `save_interval` 抽样写出 `outputs/out_data.npy` 与 `outputs/out_label.json`。
 
 ### 多卡层分配（LayerParallel）
@@ -152,10 +152,10 @@ python main.py --test -ex <已完成训练的实验名> -b 4 --gpus "0" -lp 0 --
    - 规则中只写抽象的分配编号 `slot`（从 `1` 开始），运行时按 `--gpus` 传入的物理卡顺序自动绑定：
      - `--gpus "0,3" -lp 1` → 分配编号 `1` 落到物理卡 `0`（进程内 `cuda:0`），`2` 落到物理卡 `3`（进程内 `cuda:1`）；
      - `--gpus "2,1" -lp 1` → 分配编号 `1` 落到物理卡 `2`（进程内 `cuda:0`），`2` 落到物理卡 `1`（进程内 `cuda:1`）。
-   - `module` 支持精确路径（如 `"enc"`、`"dec"`）以及 `nn.Sequential` / `nn.ModuleList` 切片语法（如 `"hid.enc[0:4]"`、`"hid.enc[4:8]"`），无需拆分模型结构、100% 兼容已有 Checkpoint。
+   - `module` 支持精确路径（如 `"enc"`、`"dec"`）以及 `nn.Sequential` / `nn.ModuleList` 切片语法（如 `"hid.enc[0:4]"`、`"hid.enc[4:]"`），无需拆分模型结构、100% 兼容已有 Checkpoint。
 4. **单卡防呆交互**：若当前仅检测到单卡或 CPU 却传了 `-lp 1+`，训练与测试都会暂停提示——按 **回车** 忽略 `-lp` 全部落单卡继续，输入 **`n`** 直接报错停止。
 
-以试点示例 `models/SimVP_gSTA/layer_p.json` 为例：
+全部 **17 个经典确定性时空基线**均已内置开箱即用的 `layer_p.json` 多卡切分策略，以 `models/SimVP_gSTA/layer_p.json` 为例：
 
 ```json
 {
@@ -169,7 +169,7 @@ python main.py --test -ex <已完成训练的实验名> -b 4 --gpus "0" -lp 0 --
         "rules": [
             {"module": "enc", "slot": 1},
             {"module": "hid.enc[0:4]", "slot": 1},
-            {"module": "hid.enc[4:8]", "slot": 2},
+            {"module": "hid.enc[4:]", "slot": 2},
             {"module": "dec", "slot": 1}
         ]
     },
@@ -180,7 +180,7 @@ python main.py --test -ex <已完成训练的实验名> -b 4 --gpus "0" -lp 0 --
             {"module": "enc", "slot": 1},
             {"module": "hid.enc[0:3]", "slot": 1},
             {"module": "hid.enc[3:6]", "slot": 2},
-            {"module": "hid.enc[6:8]", "slot": 3},
+            {"module": "hid.enc[6:]", "slot": 3},
             {"module": "dec", "slot": 1}
         ]
     }
@@ -244,20 +244,23 @@ main.py
 
 ## 已集成的模型
 
-`Instrument/models.py` 共注册 **33 个模型键**，全部适配 `System` 基类：
+`Instrument/models.py` 共注册 **34 个模型（37 个模型键，含别名）**，全部适配 `System` 基类：
 
-### 1. 经典确定性时空基线（16 个）
+### 1. 经典确定性时空基线（17 个）
+
+以下 17 个模型均已完成 `System` 规范迁移，统一支持 `layer_p.json` 多卡层分配、`-mc` 多方案配置（OpenSTL 系列内置 WeatherBench 对应配置及可配优化器/调度器 `Adam`/`AdamW`/`SGD`/`AdaHessian` + `cosine`/`onecycle`/`step`/`multistep`/`tanh`）、不等长序列（`pre_seq != aft_seq`）与滚动推理。
 
 | 模型 | `-mod` 参数 | 简介 |
 |---|---|---|
-| **SimVP_gSTA** | `gsta` | 默认模型，大核空间门控注意力视频预测（含 `layer_p.json` 多卡分层示例） |
+| **SimVP_gSTA** | `gsta` | 默认模型，大核空间门控注意力视频预测 |
 | **SimVP_IncepU** | `simvp_incepu` | SimVP + InceptionU |
 | **MSRadar** | `msradar` | MS-RadarFormer，面向雷达/气象数据的时空 Transformer |
 | **STPANet** | `stpanet` | 时空渐进注意力网络 |
 | **TAU** | `tau` | 时间注意力单元（Temporal Attention Unit） |
 | **PoolFormer** | `poolformer` | MetaFormer / PoolFormer 时空变体 |
 | **MMVP** | `mmvp` | 多模态视频预测网络 |
-| **SwinLSTM** | `swinlstm` | Swin Transformer + LSTM 混合架构 |
+| **SwinLSTM-D** | `swinlstm` / `swinlstm_d` | Swin Transformer + LSTM 下采样混合架构 |
+| **SwinLSTM-B** | `swinlstm_b` | Swin Transformer + LSTM 基础块架构 |
 | **ConvLSTM** | `convlstm` | 卷积 LSTM 基线 |
 | **E3DLSTM** | `e3dlstm` | 3D 卷积 Eidetic LSTM |
 | **PredRNN** | `predrnn` | 时空记忆循环网络原版 |
@@ -294,7 +297,7 @@ main.py
 | **TianXing-S2S** | `tianxing_s2s` | Stage1 81 通道 VQ 编解码 → Stage2 大气/边界双流耦合潜扩散（含日历条件） |
 | **Test2** | `test2` | 多阶段独立工程训练与冻结复用标准参考实现（详见 `models/test2/README.md`） |
 
-> 新增或迁移模型请遵守 `models/MIGRATION_GUIDE.md` 规范，迁移后可运行 `python -m pytest models/tests/ -q` 进行契约检查。
+> 新增或迁移模型请遵守 `models/MIGRATION_GUIDE.md` 规范，迁移后可运行 `python -m pytest models/tests/ -q` 执行全量契约检查、OpenSTL 数值对齐与回归测试。
 
 ## 数据集
 
@@ -352,7 +355,7 @@ main.py
 | `in_category` / `out_category` | 数据集 | 输入 / 输出变量列表 |
 | `label_idx` | 数据集 | 输出通道在输入通道中的连续切片区间 `[start, end]` |
 | `metrics` / `threshold` | 数据集 | 评估指标（须含 `mse`）与分类指标阈值列表 |
-| `std_method` / `std_params` | 数据集 | 标准化方法（`z_score` / `z_score_sd`）与训练集拟合的均值/方差 |
+| `std_method` / `std_params` | 数据集 | 标准化方法（`z_score` / `z_score_sd` / `None`）与训练集拟合的均值/方差 |
 
 ## 多阶段独立训练
 

@@ -1,0 +1,66 @@
+{
+    "0": {
+        "description": "单卡模式：所有层统一留在主卡",
+        "mode": "single"
+    },
+    "1": {
+        "description": "2卡层分配示例（适配 WeatherBench 32x64 网格，适用于全部变体）：分配编号1放编码器与输出头，分配编号2放解码器主体",
+        "default_slot": 1,
+        "rules": [
+            {"module": "model.dec.16x16_in0", "slot": 2},
+            {"module": "model.dec.16x16_in1", "slot": 2},
+            {"module": "model.dec.16x16_block0", "slot": 2},
+            {"module": "model.dec.16x16_block1", "slot": 2},
+            {"module": "model.dec.16x16_block2", "slot": 2},
+            {"module": "model.dec.16x16_block3", "slot": 2},
+            {"module": "model.dec.16x16_block4", "slot": 2},
+            {"module": "model.dec.32x32_up", "slot": 2},
+            {"module": "model.dec.32x32_block0", "slot": 2},
+            {"module": "model.dec.32x32_block1", "slot": 2},
+            {"module": "model.dec.32x32_block2", "slot": 2},
+            {"module": "model.dec.32x32_block3", "slot": 2},
+            {"module": "model.dec.32x32_block4", "slot": 2},
+            {"module": "model.dec.64x64_up", "slot": 2},
+            {"module": "model.dec.64x64_block0", "slot": 2},
+            {"module": "model.dec.64x64_block1", "slot": 2},
+            {"module": "model.dec.64x64_block2", "slot": 2},
+            {"module": "model.dec.64x64_block3", "slot": 2},
+            {"module": "model.dec.64x64_block4", "slot": 2},
+            {"module": "model.dec.64x64_aux_norm", "slot": 1},
+            {"module": "model.dec.64x64_aux_conv", "slot": 1}
+        ]
+    },
+    "2": {
+        "description": "3卡层分配示例（适配 WeatherBench 32x64 网格）：分配编号1放外层编解码，分配编号2放 16x16 瓶颈编解码，分配编号3放 32x32 解码器",
+        "default_slot": 1,
+        "rules": [
+            {"module": "model.enc.16x16_down", "slot": 2},
+            {"module": "model.enc.16x16_aux_residual", "slot": 2},
+            {"module": "model.enc.16x16_block0", "slot": 2},
+            {"module": "model.enc.16x16_block1", "slot": 2},
+            {"module": "model.enc.16x16_block2", "slot": 2},
+            {"module": "model.enc.16x16_block3", "slot": 2},
+            {"module": "model.dec.16x16_in0", "slot": 2},
+            {"module": "model.dec.16x16_in1", "slot": 2},
+            {"module": "model.dec.16x16_block0", "slot": 2},
+            {"module": "model.dec.16x16_block1", "slot": 2},
+            {"module": "model.dec.16x16_block2", "slot": 2},
+            {"module": "model.dec.16x16_block3", "slot": 2},
+            {"module": "model.dec.16x16_block4", "slot": 2},
+            {"module": "model.dec.32x32_up", "slot": 3},
+            {"module": "model.dec.32x32_block0", "slot": 3},
+            {"module": "model.dec.32x32_block1", "slot": 3},
+            {"module": "model.dec.32x32_block2", "slot": 3},
+            {"module": "model.dec.32x32_block3", "slot": 3},
+            {"module": "model.dec.32x32_block4", "slot": 3},
+            {"module": "model.dec.64x64_up", "slot": 1},
+            {"module": "model.dec.64x64_block0", "slot": 1},
+            {"module": "model.dec.64x64_block1", "slot": 1},
+            {"module": "model.dec.64x64_block2", "slot": 1},
+            {"module": "model.dec.64x64_block3", "slot": 1},
+            {"module": "model.dec.64x64_block4", "slot": 1},
+            {"module": "model.dec.64x64_aux_norm", "slot": 1},
+            {"module": "model.dec.64x64_aux_conv", "slot": 1}
+        ]
+    }
+}

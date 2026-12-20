@@ -5,12 +5,18 @@ Forecast time and diffusion noise are separate Fourier conditions.
 """
 
 import math
+import sys
+from pathlib import Path
 
 import torch
 from torch import nn
 from torch.nn import functional as F
 
-from .utils import latitude_weights
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from models.CEF.utils import latitude_weights
+else:
+    from .utils import latitude_weights
 
 
 class GridConv(nn.Module):
@@ -98,9 +104,10 @@ class FourierFeatures(nn.Module):
 
 
 class WeatherUNet(nn.Module):
-    def __init__(self, width, channels, output, filters, time_conditioned):
+    def __init__(self, width, channels, output, filters, time_conditioned, attn_resolutions=(32,)):
         super().__init__()
         embedding = 4 * filters
+        attn_resolutions = {int(res) for res in attn_resolutions}
         self.map_noise = FourierFeatures(2 * filters)
         self.map_time = FourierFeatures(2 * filters) if time_conditioned else None
         self.map_layer0 = _linear(2 * filters, embedding)
@@ -121,7 +128,9 @@ class WeatherUNet(nn.Module):
                 auxiliary = hidden
             skip_channels.append(hidden)
             for block in range(4):
-                self.enc[f"{prefix}_block{block}"] = ConditionedBlock(hidden, expanded, embedding, attention=size == 32)
+                self.enc[f"{prefix}_block{block}"] = ConditionedBlock(
+                    hidden, expanded, embedding, attention=size in attn_resolutions,
+                )
                 hidden = expanded
                 skip_channels.append(hidden)
 
@@ -135,7 +144,10 @@ class WeatherUNet(nn.Module):
                 self.dec[f"{prefix}_up"] = ConditionedBlock(hidden, hidden, embedding, scale="up")
             for block in range(5):
                 self.dec[f"{prefix}_block{block}"] = ConditionedBlock(
-                    hidden + skip_channels.pop(), expanded, embedding, attention=size == 32 and block == 4,
+                    hidden + skip_channels.pop(),
+                    expanded,
+                    embedding,
+                    attention=size in attn_resolutions and block == 4,
                 )
                 hidden = expanded
 
@@ -152,7 +164,10 @@ class WeatherUNet(nn.Module):
         auxiliary = x
         for name, layer in self.enc.items():
             if name.endswith("_aux_residual"):
-                auxiliary = (x + layer(auxiliary)) * math.sqrt(0.5)
+                residual = layer(auxiliary)
+                if x.device != residual.device:
+                    x = x.to(residual.device)
+                auxiliary = (x + residual) * math.sqrt(0.5)
                 x = skips[-1] = auxiliary
             else:
                 x = layer(x, embedding) if isinstance(layer, ConditionedBlock) else layer(x)
@@ -161,7 +176,10 @@ class WeatherUNet(nn.Module):
         for name, layer in self.dec.items():
             if isinstance(layer, ConditionedBlock):
                 if "_block" in name:
-                    x = torch.cat((x, skips.pop()), dim=1)
+                    skip = skips.pop()
+                    if skip.device != x.device:
+                        skip = skip.to(x.device)
+                    x = torch.cat((x, skip), dim=1)
                 x = layer(x, embedding)
             else:
                 x = layer(x)
@@ -172,7 +190,8 @@ class WeatherUNet(nn.Module):
 
 class CEFNet(nn.Module):
     def __init__(self, *, channels, static_channels, img_size, filters=32,
-                 frame_hours=1, history_hours=6, direct_hours=24, variant="continuous"):
+                 frame_hours=6, history_hours=6, direct_hours=24, variant="continuous",
+                 attn_resolutions=(32,)):
         super().__init__()
         if variant not in {"continuous", "autoregressive", "deterministic"}:
             raise ValueError(f"Unknown CEF variant {variant!r}")
@@ -191,7 +210,14 @@ class CEFNet(nn.Module):
         self.direct_frames = direct_hours // frame_hours
         self.variant = variant
         network_channels = (2 if variant == "deterministic" else 3) * channels + static_channels
-        self.model = WeatherUNet(img_size[1], network_channels, channels, filters, variant == "continuous")
+        self.model = WeatherUNet(
+            img_size[1],
+            network_channels,
+            channels,
+            filters,
+            variant == "continuous",
+            attn_resolutions=attn_resolutions,
+        )
 
     def _check_history(self, history):
         expected = (self.channels + self.static_channels, *self.img_size)
@@ -209,34 +235,47 @@ class CEFNet(nn.Module):
         return torch.cat((current[:, :self.channels], previous, static), dim=1)
 
     def denoise(self, noisy, sigma, condition, hours):
-        sigma = sigma.float().reshape(-1, 1, 1, 1)
+        sigma = torch.as_tensor(sigma, device=noisy.device, dtype=torch.float32).reshape(-1, 1, 1, 1)
         scale = (1 + sigma.square()).rsqrt()
         noise_time = (sigma.flatten().log() / 4).expand(noisy.shape[0])
         prediction = self.model(torch.cat((noisy * scale, condition), dim=1), noise_time, hours / 240)
+        if prediction.device != noisy.device:
+            prediction = prediction.to(noisy.device)
         return noisy * scale.square() + prediction.float() * sigma * scale
 
     def training_loss(self, history, target, lead_stride=1, residual_std=None, generator=None):
         self._check_history(history)
         if target.shape[1] > self.direct_frames or target.shape[1] < lead_stride or lead_stride < 1:
             raise ValueError("CEF training targets must fit in one direct forecast block")
+        batch = target.shape[0]
         choices = torch.arange(lead_stride - 1, target.shape[1], lead_stride, device=target.device)
-        frame = choices[torch.randint(len(choices), (1,), device=target.device, generator=generator)]
-        truth = target.index_select(1, frame).squeeze(1).float()
-        hours = ((frame + 1) * self.frame_hours).float().expand(truth.shape[0])
+        indices = torch.randint(len(choices), (batch,), device=target.device, generator=generator)
+        frames = choices.index_select(0, indices)
+        batch_indices = torch.arange(batch, device=target.device)
+        truth = target[batch_indices, frames].float()
+        hours = ((frames + 1) * self.frame_hours).float()
         conditioning = self.condition(history).float()
         if self.variant == "deterministic":
-            error = (self.model(conditioning, hours / 240, None) - truth).square()
+            prediction = self.model(conditioning, hours / 240, None)
+            if prediction.device != truth.device:
+                prediction = prediction.to(truth.device)
+            error = (prediction.float() - truth).square()
         else:
-            fraction = torch.rand((truth.shape[0], 1, 1, 1), device=truth.device, generator=generator)
+            fraction = torch.rand((batch, 1, 1, 1), device=truth.device, generator=generator)
             sigma = (0.02 ** (1 / 7) + fraction * (88 ** (1 / 7) - 0.02 ** (1 / 7))) ** 7
             noise = torch.randn(truth.shape, device=truth.device, generator=generator)
             estimate = self.denoise(truth + sigma * noise, sigma, conditioning, hours)
             error = (estimate - truth).square() * (1 + sigma.square()) / sigma.square()
         if residual_std is not None:
-            error = error / residual_std.index_select(0, (frame + 1) * self.frame_hours - 1)[..., None, None]
-        return (error * latitude_weights(truth)).mean()
+            residual_std = residual_std.to(device=error.device, dtype=error.dtype)
+            hour_indices = (frames + 1) * self.frame_hours - 1
+            error = error / residual_std.index_select(0, hour_indices)[..., None, None]
+        return (error * latitude_weights(truth)).sum() / (truth.shape[0] * truth.shape[1])
 
-    def _integrate(self, noise, condition, hours, steps):
+    def _integrate(self, noise, condition, hours, steps, *,
+                   sampler="heun", s_churn=2.5, s_min=0.75, s_max=80.0, s_noise=1.05, generator=None):
+        if sampler not in {"heun", "edm"}:
+            raise ValueError(f"Unknown CEF sampler {sampler!r}")
         fraction = torch.arange(steps, dtype=torch.float32, device=noise.device) / (steps - 1)
         high, low = 80 ** (1 / 7), 0.03 ** (1 / 7)
         levels = (high + fraction * (low - high)) ** 7
@@ -244,41 +283,84 @@ class CEFNet(nn.Module):
         sample = noise * schedule[0]
         for i in range(steps):
             start, end = schedule[i], schedule[i + 1]
-            slope = (sample - self.denoise(sample, start, condition, hours)) / start
-            predicted = sample + (end - start) * slope
+            x_cur = sample
+            if sampler == "edm":
+                gamma = min(s_churn / steps, math.sqrt(2) - 1) if s_min <= float(start) <= s_max else 0.0
+                t_hat = start + gamma * start
+                eps = torch.randn(x_cur.shape, device=x_cur.device, dtype=x_cur.dtype, generator=generator)
+                x_hat = x_cur + (t_hat.square() - start.square()).clamp_min(0).sqrt() * s_noise * eps
+            else:
+                t_hat = start
+                x_hat = x_cur
+            slope = (x_hat - self.denoise(x_hat, t_hat, condition, hours)) / t_hat
+            predicted = x_hat + (end - t_hat) * slope
             if i + 1 < steps:
                 corrected = (predicted - self.denoise(predicted, end, condition, hours)) / end
-                predicted = sample + (end - start) * (slope + corrected) / 2
+                predicted = x_hat + (end - t_hat) * (slope + corrected) / 2
             sample = predicted
         return sample
 
     @torch.no_grad()
-    def sample(self, history, *, frames, members=1, steps=20, alpha=1.0, generator=None):
+    def sample(self, history, *, frames, members=1, steps=20, alpha=1.0,
+               iter_hours=None, sampler="heun", s_churn=2.5, s_min=0.75,
+               s_max=80.0, s_noise=1.05, generator=None):
         """Return [B, member, T, C, H, W], rolling each member independently."""
         self._check_history(history)
-        if min(frames, members) < 1 or steps < 2 or not 0 <= alpha <= 1:
-            raise ValueError("CEF requires positive frames and members, at least two steps, and alpha in [0, 1]")
+        if min(frames, members) < 1 or not 0 <= alpha <= 1:
+            raise ValueError("CEF requires positive frames and members and alpha in [0, 1]")
+        if self.variant != "deterministic" and steps < 2:
+            raise ValueError("Diffusion CEF requires at least two sampling steps")
         if self.variant == "deterministic" and members != 1:
             raise ValueError("Deterministic CEF supports one member")
+        if sampler not in {"heun", "edm"}:
+            raise ValueError(f"Unknown CEF sampler {sampler!r}")
+        if s_churn < 0 or s_noise <= 0 or s_min < 0 or s_max < s_min:
+            raise ValueError("Invalid EDM stochastic sampler parameters")
+
+        if iter_hours is None:
+            step_frames = self.direct_frames
+        else:
+            if iter_hours <= 0 or iter_hours % self.frame_hours:
+                raise ValueError("CEF iter_hours must be a positive multiple of frame_hours")
+            step_frames = iter_hours // self.frame_hours
+            if not 1 <= step_frames <= self.direct_frames:
+                raise ValueError("CEF iter_hours must be within [frame_hours, direct_hours]")
+
         batch = history.shape[0]
         history = history[:, -self.history_frames:].float().repeat_interleave(members, dim=0)
         static = history[:, -1:, self.channels:]
         shape = (batch * members, self.channels, *self.img_size)
         pieces = []
-        for offset in range(0, frames, self.direct_frames):
+        for offset in range(0, frames, step_frames):
             conditioning = self.condition(history)
             outputs = []
-            for lead in range(1, min(self.direct_frames, frames - offset) + 1):
+            for lead in range(1, min(step_frames, frames - offset) + 1):
                 hours = history.new_full((shape[0],), lead * self.frame_hours)
                 if self.variant == "deterministic":
-                    outputs.append(self.model(conditioning, hours / 240, None))
+                    prediction = self.model(conditioning, hours / 240, None)
+                    if prediction.device != history.device:
+                        prediction = prediction.to(history.device)
+                    outputs.append(prediction.float())
                 else:
                     if lead == 1:
                         noise = torch.randn(shape, device=history.device, generator=generator)
                     elif alpha < 1:
                         fresh = torch.randn(shape, device=history.device, generator=generator)
                         noise = math.sqrt(alpha) * noise + math.sqrt(1 - alpha) * fresh
-                    outputs.append(self._integrate(noise, conditioning, hours, steps))
+                    outputs.append(
+                        self._integrate(
+                            noise,
+                            conditioning,
+                            hours,
+                            steps,
+                            sampler=sampler,
+                            s_churn=s_churn,
+                            s_min=s_min,
+                            s_max=s_max,
+                            s_noise=s_noise,
+                            generator=generator,
+                        )
+                    )
             block = torch.stack(outputs, dim=1)
             pieces.append(block)
             feedback = torch.cat((block, static.expand(-1, block.shape[1], -1, -1, -1)), dim=2)
@@ -287,11 +369,22 @@ class CEFNet(nn.Module):
 
 
 if __name__ == "__main__":
+    import sys
+    from pathlib import Path
+
+    if __package__ in (None, ""):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+        from models.CEF.CEF_model import CEFNet as _CEFNet
+    else:
+        _CEFNet = CEFNet
+
     torch.manual_seed(7)
     torch.set_num_threads(1)
     generator = torch.Generator().manual_seed(7)
-    model = CEFNet(channels=3, static_channels=2, img_size=(16, 16), filters=4,
-                   frame_hours=1, history_hours=1, direct_hours=2).eval()
+    model = _CEFNet(
+        channels=3, static_channels=2, img_size=(16, 16), filters=4,
+        frame_hours=1, history_hours=1, direct_hours=2,
+    ).eval()
     history = torch.randn(1, 2, 5, 16, 16)
     output = model.sample(history, frames=2, members=2, steps=2, generator=generator)
     assert output.shape == (1, 2, 2, 3, 16, 16), output.shape

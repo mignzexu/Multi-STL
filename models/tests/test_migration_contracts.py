@@ -71,7 +71,7 @@ class MigrationContractTests(unittest.TestCase):
         from Instrument.models import Model_Instrument
 
         # The framework registry is maintained separately from model packages.
-        model_only = {"cef", "diffcast", "wind", "diffwind"}
+        model_only = {"diffcast", "wind", "diffwind"}
         for alias in MIGRATED_MODELS.keys() - model_only:
             with self.subTest(alias=alias):
                 instrument = Model_Instrument(Namespace(load_model=alias), mode="test")

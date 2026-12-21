@@ -1,0 +1,56 @@
+{
+    "0": {
+        "description": "单卡模式：所有层统一留在主卡",
+        "mode": "single"
+    },
+    "1": {
+        "description": "2卡层分配：冻结VAE与第0层留主卡，深层瓶颈块分配至第2卡",
+        "default_slot": 1,
+        "rules": [
+            {"module": "codec", "slot": 1},
+            {"module": "field.unet.downsample_layers[:]", "slot": 2},
+            {"module": "field.unet.down_time_embed_blocks.1", "slot": 2},
+            {"module": "field.unet.down_self_blocks.1[:]", "slot": 2},
+            {"module": "field.unet.up_time_embed_blocks.1", "slot": 2},
+            {"module": "field.unet.up_self_blocks.1[:]", "slot": 2},
+            {"module": "field.unet.upsample_layers[:]", "slot": 2},
+            {"module": "field.unet.up_time_embed_blocks.0", "slot": 1},
+            {"module": "field.unet.up_self_blocks.0[:]", "slot": 1},
+            {"module": "field.unet.final_proj", "slot": 1},
+            {"module": "ema.unet.downsample_layers[:]", "slot": 2},
+            {"module": "ema.unet.down_time_embed_blocks.1", "slot": 2},
+            {"module": "ema.unet.down_self_blocks.1[:]", "slot": 2},
+            {"module": "ema.unet.up_time_embed_blocks.1", "slot": 2},
+            {"module": "ema.unet.up_self_blocks.1[:]", "slot": 2},
+            {"module": "ema.unet.upsample_layers[:]", "slot": 2},
+            {"module": "ema.unet.up_time_embed_blocks.0", "slot": 1},
+            {"module": "ema.unet.up_self_blocks.0[:]", "slot": 1},
+            {"module": "ema.unet.final_proj", "slot": 1}
+        ]
+    },
+    "2": {
+        "description": "3卡层分配：冻结VAE与第0层留主卡，深层下采样路径放第2卡，深层上采样路径放第3卡",
+        "default_slot": 1,
+        "rules": [
+            {"module": "codec", "slot": 1},
+            {"module": "field.unet.downsample_layers[:]", "slot": 2},
+            {"module": "field.unet.down_time_embed_blocks.1", "slot": 2},
+            {"module": "field.unet.down_self_blocks.1[:]", "slot": 2},
+            {"module": "field.unet.up_time_embed_blocks.1", "slot": 3},
+            {"module": "field.unet.up_self_blocks.1[:]", "slot": 3},
+            {"module": "field.unet.upsample_layers[:]", "slot": 3},
+            {"module": "field.unet.up_time_embed_blocks.0", "slot": 1},
+            {"module": "field.unet.up_self_blocks.0[:]", "slot": 1},
+            {"module": "field.unet.final_proj", "slot": 1},
+            {"module": "ema.unet.downsample_layers[:]", "slot": 2},
+            {"module": "ema.unet.down_time_embed_blocks.1", "slot": 2},
+            {"module": "ema.unet.down_self_blocks.1[:]", "slot": 2},
+            {"module": "ema.unet.up_time_embed_blocks.1", "slot": 3},
+            {"module": "ema.unet.up_self_blocks.1[:]", "slot": 3},
+            {"module": "ema.unet.upsample_layers[:]", "slot": 3},
+            {"module": "ema.unet.up_time_embed_blocks.0", "slot": 1},
+            {"module": "ema.unet.up_self_blocks.0[:]", "slot": 1},
+            {"module": "ema.unet.final_proj", "slot": 1}
+        ]
+    }
+}

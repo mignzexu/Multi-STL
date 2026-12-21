@@ -1,62 +1,35 @@
-"""模型目录内自包含工具模块。"""
-
+"""Self-contained utilities for TianXing-S2S (latitude-weighted RMSE, frozen stage loader, RMSNorm shim)."""
 
 from argparse import Namespace
 import hashlib
-import json
 from inspect import signature
-import math
+import json
 from pathlib import Path
 
-
+from diffusers.models.normalization import RMSNorm as DiffusersRMSNorm
 import torch
 from torch import nn
-from diffusers.models.normalization import RMSNorm as DiffusersRMSNorm
 
 
 def latitude_weights(field):
+    """Upstream TianXing-S2S latitude cosine weights on linspace(-90, 90, H)."""
     rows = field.shape[-2]
-    angles = (torch.arange(rows, device=field.device, dtype=torch.float32) + 0.5) * (math.pi / rows)
-    weights = angles.sin()
-    return (weights / weights.mean())[:, None]
+    latitudes = torch.linspace(-90.0, 90.0, rows, device=field.device, dtype=torch.float32)
+    weights = torch.cos(torch.deg2rad(latitudes))
+    return (weights / weights.mean()).view(1, 1, rows, 1)
 
 
-def ensemble_crps(ensemble, target, *, area_weighted=True):
-    """Empirical CRPS in target units, reduced over the grid but not time or variable."""
-    if ensemble.ndim != 6 or ensemble.shape[:1] + ensemble.shape[2:] != target.shape or ensemble.shape[1] == 0:
-        raise ValueError("Expected ensemble [B,M,T,C,H,W] and matching target [B,T,C,H,W]")
-    deviations = ensemble.float() - target.float()[:, None]
-    members = ensemble.shape[1]
-    observed_distance = deviations.abs().mean(dim=1)
-    sorted_members = deviations.sort(dim=1).values
-    weights = (2 * torch.arange(members, device=ensemble.device) + 1 - members).reshape(1, -1, 1, 1, 1, 1)
-    pair_distance = (weights * sorted_members).sum(dim=1) / members**2
-    score = observed_distance - pair_distance
-    if area_weighted:
-        score = score * latitude_weights(target)
-    return score.mean(dim=(-2, -1))
-
-
-@torch.no_grad()
-def rollout_ensemble(x, sample_block, *, history_frames, block_frames, frames, members, steps, generator):
-    """Roll each ensemble member forward using its own forecast history."""
-    if min(frames, members) < 1:
-        raise ValueError("Ensemble sampling requires positive forecast frames and members")
-    forecasts = []
-    for _ in range(members):
-        history = x
-        parts = []
-        for offset in range(0, frames, block_frames):
-            block = sample_block(history, steps, generator)
-            parts.append(block[:, :frames - offset])
-            history = torch.cat((history, block), dim=1)[:, -history_frames:].contiguous()
-        forecasts.append(torch.cat(parts, dim=1))
-    return torch.stack(forecasts, dim=1)
+def compute_weighted_rmse(pred, target):
+    """Upstream TianXing-S2S latitude-weighted RMSE loss."""
+    error = pred.float() - target.float()
+    weights = latitude_weights(error)
+    mse_weighted = (error * error) * weights
+    return torch.sqrt(mse_weighted.mean().clamp_min(1e-12))
 
 
 def _sha256(path):
     digest = hashlib.sha256()
-    with path.open("rb") as stream:
+    with Path(path).open("rb") as stream:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
@@ -82,18 +55,20 @@ def read_source(configs, name, role, *, match_sequence):
     if len(matches) != 1:
         raise ValueError(f"{role} source must contain exactly one best epoch checkpoint")
     checkpoint = matches[0]
-    signature = {"config": hashlib.sha256(raw).hexdigest(), "checkpoint": _sha256(checkpoint)}
-    return project, source, checkpoint, signature
+    signature_info = {"config": hashlib.sha256(raw).hexdigest(), "checkpoint": _sha256(checkpoint)}
+    return project, source, checkpoint, signature_info
 
 
-def verify_source(project, checkpoint, signature, role):
-    if (_sha256(checkpoint) != signature["checkpoint"]
-            or _sha256(project / "obj_config.json") != signature["config"]):
+def verify_source(project, checkpoint, signature_info, role):
+    if (
+        _sha256(checkpoint) != signature_info["checkpoint"]
+        or _sha256(project / "obj_config.json") != signature_info["config"]
+    ):
         raise RuntimeError(f"{role} project changed while being loaded")
 
 
 class FrozenStage(nn.Module):
-    """独立只读来源模块加载器：按来源配置重建纯网络、严格恢复唯一 epoch 权重并锁定冻结/eval。"""
+    """Read-only frozen loader for a pre-trained pure network saved in a Multi-STL project."""
 
     def __init__(self, obj_dir, network):
         super().__init__()
@@ -104,13 +79,15 @@ class FrozenStage(nn.Module):
         ckpt_dir = self.obj_dir / "model"
         ckpts = sorted(p for p in ckpt_dir.glob("epoch*.ckpt") if p.is_file())
         if len(ckpts) != 1:
-            raise RuntimeError(f"无法唯一确定 epoch checkpoint: {ckpts}")
+            raise RuntimeError(f"Expected exactly one epoch*.ckpt under {ckpt_dir}, found {ckpts}")
         checkpoint = torch.load(ckpts[0], map_location="cpu", weights_only=False)
         state_dict = {
-            k[len("model."):]: v
-            for k, v in checkpoint["state_dict"].items()
-            if k.startswith("model.")
+            key[len("model."):]: value
+            for key, value in checkpoint["state_dict"].items()
+            if key.startswith("model.")
         }
+        if not state_dict:
+            raise RuntimeError(f"Checkpoint {ckpts[0]} contains no 'model.*' parameters")
         self.model.load_state_dict(state_dict, strict=True)
         self.requires_grad_(False)
         self.eval()

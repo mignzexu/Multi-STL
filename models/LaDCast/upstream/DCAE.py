@@ -622,7 +622,8 @@ class Encoder(nn.Module):
         if self.out_shortcut:
             x = hidden_states.unflatten(1, (-1, self.out_shortcut_average_group_size))
             x = x.mean(dim=2)
-            hidden_states = self.conv_out(hidden_states) + x
+            conv_out = self.conv_out(hidden_states)
+            hidden_states = conv_out + (x if x.device == conv_out.device else x.to(conv_out.device, non_blocking=True))
         else:
             hidden_states = self.conv_out(hidden_states)
 
@@ -717,7 +718,8 @@ class Decoder(nn.Module):
     ) -> torch.Tensor:
         if self.in_shortcut:
             x = hidden_states.repeat_interleave(self.in_shortcut_repeats, dim=1)
-            hidden_states = self.conv_in(hidden_states) + x
+            conv_in = self.conv_in(hidden_states)
+            hidden_states = conv_in + (x if x.device == conv_in.device else x.to(conv_in.device, non_blocking=True))
         else:
             hidden_states = self.conv_in(hidden_states)
 
@@ -1046,7 +1048,7 @@ class AutoencoderDC(ModelMixin, ConfigMixin, FromOriginalModelMixin):
             decoded = self._decode(z, temb)
 
         if not return_static:
-            if self.static_channels is not None:
+            if self.static_channels:
                 decoded = decoded[:, : -self.static_channels, :, :]
 
         if not return_dict:

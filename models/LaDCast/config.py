@@ -1,53 +1,221 @@
-import json
-from pathlib import Path
+"""LaDCast independent hardcoded hyperparameter presets for Stage1 (DCAE) and Stage2 (Latent EDM)."""
+
+from copy import deepcopy
+
+STAGE_ALIASES = {
+    "1": "Stage1",
+    "stage1": "Stage1",
+    "codec": "Stage1",
+    "2": "Stage2",
+    "stage2": "Stage2",
+    "diffusion": "Stage2",
+}
 
 
 def stage_name(name):
-    if str(name).lower() in {"stage1", "1", "codec"}:
-        return "Stage1"
-    if str(name).lower() in {"stage2", "2", "diffusion"}:
-        return "Stage2"
-    raise ValueError("LaDCast requires -ts Stage1 (DCAE) or -ts Stage2 (diffusion).")
+    try:
+        return STAGE_ALIASES[str(name).lower()]
+    except KeyError:
+        raise ValueError("LaDCast requires -ts Stage1 (DCAE) or -ts Stage2 (diffusion).") from None
+
+
+CONFIGS = {
+    "Stage1": {
+        "default": {
+            "learning_rate": 1e-4,
+            "weight_decay": 1e-2,
+            "ladcast_lr_scheduler": "warmup_cosine",
+            "ladcast_lr_warmup_steps": 1000,
+            "ladcast_grad_clip_norm": 1.0,
+            "ladcast_static_variables": None,
+            "ladcast_codec_widths": [252, 504, 504, 1008],
+            "ladcast_codec_layers": [4, 4, 4, 4],
+            "ladcast_codec_block_types": ["ResBlock", "ResBlock", "EfficientViTBlock", "EfficientViTBlock"],
+            "ladcast_codec_qkv_multiscales": [[], [], [5], [5]],
+            "ladcast_codec_head": 32,
+            "ladcast_latent_channels": 84,
+            "ladcast_codec_loss": "lp",
+            "ladcast_lat_weighted_loss": True,
+            "ladcast_codec_train_frames": 4,
+            "ladcast_codec_chunk": 8,
+            "ladcast_use_ema": True,
+            "ladcast_ema_decay": 0.9999,
+            "ladcast_ema_inv_gamma": 1.0,
+            "ladcast_ema_power": 0.66667,
+            "ladcast_ema_update_after_step": 1000,
+        },
+        "compact": {
+            "learning_rate": 1e-4,
+            "weight_decay": 1e-2,
+            "ladcast_lr_scheduler": "warmup_cosine",
+            "ladcast_lr_warmup_steps": 1000,
+            "ladcast_grad_clip_norm": 1.0,
+            "ladcast_static_variables": None,
+            "ladcast_codec_widths": [32, 64, 64, 128],
+            "ladcast_codec_layers": [2, 2, 2, 2],
+            "ladcast_codec_block_types": ["ResBlock", "ResBlock", "EfficientViTBlock", "EfficientViTBlock"],
+            "ladcast_codec_qkv_multiscales": [[], [], [5], [5]],
+            "ladcast_codec_head": 16,
+            "ladcast_latent_channels": 8,
+            "ladcast_codec_loss": "lp",
+            "ladcast_lat_weighted_loss": True,
+            "ladcast_codec_train_frames": 4,
+            "ladcast_codec_chunk": 8,
+            "ladcast_use_ema": True,
+            "ladcast_ema_decay": 0.9999,
+            "ladcast_ema_inv_gamma": 1.0,
+            "ladcast_ema_power": 0.66667,
+            "ladcast_ema_update_after_step": 1000,
+        },
+        "smoke": {
+            "learning_rate": 1e-4,
+            "weight_decay": 1e-2,
+            "ladcast_lr_scheduler": "warmup_cosine",
+            "ladcast_lr_warmup_steps": 2,
+            "ladcast_grad_clip_norm": 1.0,
+            "ladcast_static_variables": None,
+            "ladcast_codec_widths": [8, 16, 16, 16],
+            "ladcast_codec_layers": [1, 1, 1, 1],
+            "ladcast_codec_block_types": ["ResBlock", "ResBlock", "EfficientViTBlock", "EfficientViTBlock"],
+            "ladcast_codec_qkv_multiscales": [[], [], [5], [5]],
+            "ladcast_codec_head": 8,
+            "ladcast_latent_channels": 4,
+            "ladcast_codec_loss": "lp",
+            "ladcast_lat_weighted_loss": True,
+            "ladcast_codec_train_frames": 2,
+            "ladcast_codec_chunk": 4,
+            "ladcast_use_ema": True,
+            "ladcast_ema_decay": 0.999,
+            "ladcast_ema_inv_gamma": 1.0,
+            "ladcast_ema_power": 0.66667,
+            "ladcast_ema_update_after_step": 0,
+        },
+    },
+    "Stage2": {
+        "default": {
+            "learning_rate": 1e-4,
+            "weight_decay": 1e-2,
+            "ladcast_lr_scheduler": "warmup_cosine",
+            "ladcast_lr_warmup_steps": 1000,
+            "ladcast_grad_clip_norm": 1.0,
+            "ladcast_static_variables": None,
+            "ladcast_codec_project": "ladcast_dcae",
+            "ladcast_heads": 12,
+            "ladcast_rope_dims": [16, 56, 56],
+            "ladcast_rope_theta": 256.0,
+            "ladcast_joint_layers": 2,
+            "ladcast_single_layers": 4,
+            "ladcast_refiner_layers": 1,
+            "ladcast_mlp_ratio": 4.0,
+            "ladcast_incl_time_elapsed": True,
+            "ladcast_auto_latent_norm": True,
+            "ladcast_calibration_windows": 256,
+            "ladcast_latent_scale": 1.0,
+            "ladcast_sigma_data": 0.5,
+            "ladcast_sigma_min": 0.002,
+            "ladcast_sigma_max": 80.0,
+            "ladcast_p_mean": -1.2,
+            "ladcast_p_std": 1.2,
+            "ladcast_lat_weighted_loss": True,
+            "ladcast_sampler": "edm",
+            "ladcast_s_churn": 0.0,
+            "ladcast_s_noise": 1.0,
+            "ladcast_steps": 20,
+            "ladcast_validation_steps": 6,
+            "ladcast_members": 4,
+            "ladcast_validation_members": 2,
+            "ladcast_use_ema": True,
+            "ladcast_ema_decay": 0.9999,
+            "ladcast_ema_inv_gamma": 1.0,
+            "ladcast_ema_power": 0.6666667,
+            "ladcast_ema_update_after_step": 1000,
+        },
+        "compact": {
+            "learning_rate": 1e-4,
+            "weight_decay": 1e-2,
+            "ladcast_lr_scheduler": "warmup_cosine",
+            "ladcast_lr_warmup_steps": 1000,
+            "ladcast_grad_clip_norm": 1.0,
+            "ladcast_static_variables": None,
+            "ladcast_codec_project": "ladcast_dcae_compact",
+            "ladcast_heads": 4,
+            "ladcast_rope_dims": [8, 12, 12],
+            "ladcast_rope_theta": 256.0,
+            "ladcast_joint_layers": 2,
+            "ladcast_single_layers": 4,
+            "ladcast_refiner_layers": 1,
+            "ladcast_mlp_ratio": 4.0,
+            "ladcast_incl_time_elapsed": True,
+            "ladcast_auto_latent_norm": True,
+            "ladcast_calibration_windows": 256,
+            "ladcast_latent_scale": 1.0,
+            "ladcast_sigma_data": 0.5,
+            "ladcast_sigma_min": 0.002,
+            "ladcast_sigma_max": 80.0,
+            "ladcast_p_mean": -1.2,
+            "ladcast_p_std": 1.2,
+            "ladcast_lat_weighted_loss": True,
+            "ladcast_sampler": "edm",
+            "ladcast_s_churn": 0.0,
+            "ladcast_s_noise": 1.0,
+            "ladcast_steps": 20,
+            "ladcast_validation_steps": 6,
+            "ladcast_members": 4,
+            "ladcast_validation_members": 2,
+            "ladcast_use_ema": True,
+            "ladcast_ema_decay": 0.9999,
+            "ladcast_ema_inv_gamma": 1.0,
+            "ladcast_ema_power": 0.6666667,
+            "ladcast_ema_update_after_step": 1000,
+        },
+        "smoke": {
+            "learning_rate": 1e-4,
+            "weight_decay": 1e-2,
+            "ladcast_lr_scheduler": "warmup_cosine",
+            "ladcast_lr_warmup_steps": 2,
+            "ladcast_grad_clip_norm": 1.0,
+            "ladcast_static_variables": None,
+            "ladcast_codec_project": "ladcast_dcae_smoke",
+            "ladcast_heads": 2,
+            "ladcast_rope_dims": [4, 6, 6],
+            "ladcast_rope_theta": 256.0,
+            "ladcast_joint_layers": 1,
+            "ladcast_single_layers": 1,
+            "ladcast_refiner_layers": 1,
+            "ladcast_mlp_ratio": 2.0,
+            "ladcast_incl_time_elapsed": True,
+            "ladcast_auto_latent_norm": True,
+            "ladcast_calibration_windows": 4,
+            "ladcast_latent_scale": 1.0,
+            "ladcast_sigma_data": 0.5,
+            "ladcast_sigma_min": 0.002,
+            "ladcast_sigma_max": 80.0,
+            "ladcast_p_mean": -1.2,
+            "ladcast_p_std": 1.2,
+            "ladcast_lat_weighted_loss": True,
+            "ladcast_sampler": "edm",
+            "ladcast_s_churn": 0.0,
+            "ladcast_s_noise": 1.0,
+            "ladcast_steps": 2,
+            "ladcast_validation_steps": 2,
+            "ladcast_members": 2,
+            "ladcast_validation_members": 1,
+            "ladcast_use_ema": True,
+            "ladcast_ema_decay": 0.999,
+            "ladcast_ema_inv_gamma": 1.0,
+            "ladcast_ema_power": 0.6666667,
+            "ladcast_ema_update_after_step": 0,
+        },
+    },
+}
 
 
 class LaDCast_Config:
-    def __init__(self, name, stage):
+    def __init__(self, name=None, stage="Stage1"):
         stage = stage_name(stage)
-        config = {
-            "learning_rate": 1e-4,
-            "weight_decay": 0.01,
-            "ladcast_static_variables": ["orography", "lsm"],
-        }
-        if stage == "Stage1":
-            config.update(
-                ladcast_codec_widths=[32, 64, 64, 128],
-                ladcast_codec_layers=[2, 2, 2, 2],
-                ladcast_codec_head=16,
-                ladcast_latent_channels=8,
-            )
-        else:
-            config.update(
-                ladcast_codec_project="ladcast_dcae",
-                ladcast_heads=4,
-                ladcast_rope_dims=[8, 12, 12],
-                ladcast_joint_layers=2,
-                ladcast_single_layers=4,
-                ladcast_refiner_layers=1,
-                ladcast_mlp_ratio=4.0,
-                ladcast_latent_scale=1.0,
-                ladcast_sigma_data=0.5,
-                ladcast_sigma_min=0.002,
-                ladcast_sigma_max=80.0,
-                ladcast_steps=20,
-                ladcast_validation_steps=6,
-                ladcast_members=4,
-                ladcast_validation_members=2,
-            )
-        if name not in (None, "default"):
-            if not name.replace("_", "").isalnum():
-                raise ValueError(f"Invalid LaDCast config name {name!r}")
-            path = Path(__file__).parent / "configs" / stage / f"{name}.json"
-            with path.open(encoding="utf-8") as stream:
-                config.update(json.load(stream))
-        config["train_stage"] = stage
-        self.model_config = config
+        stage_configs = CONFIGS[stage]
+        mc = "default" if name is None else name
+        if mc not in stage_configs:
+            available = ", ".join(sorted(stage_configs))
+            raise ValueError(f"Unknown LaDCast {stage} -mc {mc!r}; expected one of: {available}")
+        self.model_config = deepcopy(stage_configs[mc])

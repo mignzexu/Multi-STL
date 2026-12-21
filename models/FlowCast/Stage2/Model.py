@@ -7,8 +7,7 @@ from tempfile import TemporaryFile
 import torch
 
 from ...Model_system import System
-from ..framework import TestSampleOrder, step_lr, unpack_batch
-from ..weatherbench import target_fields, validate_data_config
+from ..utils import TestSampleOrder, build_step_lr, target_fields, validate_data_config
 from .codec_source import FrozenCodec
 from .Stage2_model import LatentFlow
 from .verification import EnsembleVerification, write_ensemble
@@ -33,8 +32,8 @@ class Model(System):
         super().on_train_start()
         if self.model.stats_fitted:
             return
-        # Every rank sees the same evenly spaced training histories, independent
-        # of the shuffled/distributed sampler. Validation/test never fit moments.
+        # Every training run uses the same evenly spaced training histories,
+        # independent of the shuffled sampler. Validation/test never fit moments.
         dataset = self.trainer.train_dataloader.dataset
         limit = self.configs.flowcast_calibration_windows
         if limit < 0:
@@ -51,18 +50,23 @@ class Model(System):
         self._last_configured_optimizer = optimizer
         # The optimizer hook runs after actual updates, including with accumulation/AMP.
         optimizer.register_step_post_hook(lambda *_: self.model.update_ema())
-        return {"optimizer": optimizer, "lr_scheduler": step_lr(self, optimizer)}
+        return {"optimizer": optimizer, "lr_scheduler": build_step_lr(self, optimizer)}
+
+    def on_before_optimizer_step(self, optimizer):
+        super().on_before_optimizer_step(optimizer)
+        limit = getattr(self.configs, "flowcast_grad_clip_norm", 1.0)
+        if limit > 0:
+            torch.nn.utils.clip_grad_norm_(self.model.field.parameters(), limit)
 
     def training_step(self, batch, batch_idx):
-        history, target, _ = unpack_batch(batch)
+        history, target, _ = self.unpack_batch(batch)
         loss = self.model.training_loss(history, target_fields(target, self.configs))
         return {"loss": loss, "train_loss": loss.detach(), "batch_size": history.shape[0]}
 
     def validation_step(self, batch, batch_idx):
-        history, target, _ = unpack_batch(batch)
+        history, target, _ = self.unpack_batch(batch)
         label = target_fields(target, self.configs)
-        world_size = self._trainer.world_size if self._trainer is not None else 1
-        seed = self.configs.seed + world_size * batch_idx + self.global_rank
+        seed = self.configs.seed + batch_idx
         generator = torch.Generator(device=history.device).manual_seed(seed)
         # The frozen encoder's output is shared; the live and EMA fields still
         # project auxiliary inputs independently.
@@ -120,7 +124,7 @@ class Model(System):
         self._test_order = TestSampleOrder(self.trainer.test_dataloaders.sampler, interval)
 
     def test_step(self, batch, batch_idx):
-        history, target, metadata = unpack_batch(batch)
+        history, target, metadata = self.unpack_batch(batch)
         count, saved = self._test_order.next_batch(history.shape[0])
         if count == 0:
             return
@@ -146,18 +150,16 @@ class Model(System):
     def test_save(self, path):
         super().test_save(path)
         if self._ensemble_spool is not None:
-            suffix = f"_rank{self.global_rank}" if self._dist_is_ready() else ""
             shape = (len(self.save_list), self.configs.flowcast_members, *self.save_list[0].shape)
-            write_ensemble(Path(path) / "outputs" / f"out_ensemble{suffix}.npy", self._ensemble_spool, shape)
+            write_ensemble(Path(path) / "outputs" / "out_ensemble.npy", self._ensemble_spool, shape)
             self._ensemble_spool.close()
             self._ensemble_spool = None
 
     def on_test_epoch_end(self):
         super().on_test_epoch_end()
-        report = self._ensemble_verification.result(self._all_reduce_sum)
-        if self._is_global_zero():
-            path = Path(self.configs.obj_dir) / "ensemble_result.json"
-            path.write_text(json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+        report = self._ensemble_verification.result()
+        path = Path(self.configs.obj_dir) / "ensemble_result.json"
+        path.write_text(json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
 
     def teardown(self, stage):
         super().teardown(stage)

@@ -34,21 +34,31 @@ class FrameCodec(nn.Module):
     def encode(self, frames):
         chunks = frames.reshape(-1, *frames.shape[-3:]).split(self.chunk_size)
         latent = torch.cat([self.vae.encode(chunk).latent_dist.mode() for chunk in chunks])
+        if latent.device != frames.device:
+            latent = latent.to(frames.device, non_blocking=True)
         return latent.reshape(*frames.shape[:-3], *latent.shape[-3:])
 
     def decode(self, latent):
         chunks = latent.reshape(-1, *latent.shape[-3:]).split(self.chunk_size)
         pixels = torch.cat([self.vae.decode(chunk).sample for chunk in chunks])
+        if pixels.device != latent.device:
+            pixels = pixels.to(latent.device, non_blocking=True)
         return pixels.reshape(*latent.shape[:-3], *pixels.shape[-3:])
 
     def reconstruct(self, frames):
         decoded, divergences = [], []
         for chunk in frames.reshape(-1, *frames.shape[-3:]).split(self.chunk_size):
             posterior = self.vae.encode(chunk).latent_dist
-            decoded.append(self.vae.decode(posterior.mode()).sample)
+            sample = self.vae.decode(posterior.mode()).sample
+            if sample.device != frames.device:
+                sample = sample.to(frames.device, non_blocking=True)
+            decoded.append(sample)
             mean, logvar = posterior.mean.float(), posterior.logvar.float()
             kl = 0.5 * (mean.square() + logvar.exp() - 1 - logvar)
-            divergences.append(kl.flatten(1).sum(dim=1))
+            kl_sum = kl.flatten(1).sum(dim=1)
+            if kl_sum.device != frames.device:
+                kl_sum = kl_sum.to(frames.device, non_blocking=True)
+            divergences.append(kl_sum)
         return torch.cat(decoded).reshape_as(frames), torch.cat(divergences).mean()
 
     def forward(self, frames):

@@ -1,5 +1,5 @@
 # Code Adapted from: (https://github.com/gaozhihan/PreDiff)
-# Multi-STL: initialize the global-vector input even when it is disabled.
+# Multi-STL: initialize the global-vector input even when disabled and align cross-device skips.
 
 import torch
 from torch import nn
@@ -565,7 +565,10 @@ class CuboidTransformerUNet(nn.Module):
                 if global_vectors is not None:
                     print(f"global_vectors.shape = {global_vectors.shape}")
             if self.unet_res_connect and i < self.num_blocks - 1:
-                x = x + res_connect_l[i]
+                skip = res_connect_l[i]
+                if skip.device != x.device:
+                    skip = skip.to(x.device, non_blocking=True)
+                x = x + skip
             for idx in range(self.depth[i]):
                 x = rearrange(x, "b t h w c -> b c t h w")
                 x = self.up_time_embed_blocks[i](x, t_emb)

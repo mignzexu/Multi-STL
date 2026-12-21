@@ -1,0 +1,36 @@
+{
+    "0": {
+        "description": "单卡模式：所有层统一留在主卡",
+        "mode": "single"
+    },
+    "1": {
+        "description": "2卡层分配：DCAE编码器留主卡，解码器放第2卡（EMA对称分布）",
+        "default_slot": 1,
+        "rules": [
+            {"module": "net.encoder", "slot": 1},
+            {"module": "net.decoder", "slot": 2},
+            {"module": "ema.encoder", "slot": 1},
+            {"module": "ema.decoder", "slot": 2}
+        ]
+    },
+    "2": {
+        "description": "3卡层分配：编码器留主卡，解码器前后半段切分至第2/3卡（EMA对称分布）",
+        "default_slot": 1,
+        "rules": [
+            {"module": "net.encoder", "slot": 1},
+            {"module": "net.decoder.conv_in", "slot": 2},
+            {"module": "net.decoder.up_blocks[0:4]", "slot": 2},
+            {"module": "net.decoder.up_blocks[4:]", "slot": 3},
+            {"module": "net.decoder.norm_out", "slot": 3},
+            {"module": "net.decoder.conv_act", "slot": 3},
+            {"module": "net.decoder.conv_out", "slot": 3},
+            {"module": "ema.encoder", "slot": 1},
+            {"module": "ema.decoder.conv_in", "slot": 2},
+            {"module": "ema.decoder.up_blocks[0:4]", "slot": 2},
+            {"module": "ema.decoder.up_blocks[4:]", "slot": 3},
+            {"module": "ema.decoder.norm_out", "slot": 3},
+            {"module": "ema.decoder.conv_act", "slot": 3},
+            {"module": "ema.decoder.conv_out", "slot": 3}
+        ]
+    }
+}

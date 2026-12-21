@@ -1,23 +1,15 @@
-"""Resolve and pin a Stage1 codec using Multi-STL's committed ModelLoader."""
+"""Resolve and pin a FlowCast Stage1 codec project with SHA-256 verification."""
 
 import hashlib
 import json
 from pathlib import Path
 
-from ...test2.Model_Loader import ModelLoader
 from ..config import stage_name
 from ..Stage1.Stage1_model import FrameCodec
+from ..utils import FrozenStage, sha256_file
 
 
-def _sha256(path):
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-class FrozenCodec(ModelLoader):
+class FrozenCodec(FrozenStage):
     def __init__(self, configs):
         name = configs.flowcast_codec_project
         if not isinstance(name, str) or not name.strip() or name in {".", ".."} or "/" in name or "\\" in name:
@@ -38,9 +30,9 @@ class FrozenCodec(ModelLoader):
         if len(checkpoints) != 1:
             raise ValueError("FlowCast Stage1 must contain exactly one best epoch checkpoint")
         checkpoint = checkpoints[0]
-        signature = {"config": hashlib.sha256(raw).hexdigest(), "checkpoint": _sha256(checkpoint)}
+        signature = {"config": hashlib.sha256(raw).hexdigest(), "checkpoint": sha256_file(checkpoint)}
         super().__init__(project, FrameCodec)
-        if _sha256(metadata) != signature["config"] or _sha256(checkpoint) != signature["checkpoint"]:
+        if sha256_file(metadata) != signature["config"] or sha256_file(checkpoint) != signature["checkpoint"]:
             raise RuntimeError("FlowCast Stage1 project changed while being loaded")
         self.signature = signature
 

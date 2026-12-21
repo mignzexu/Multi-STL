@@ -5,8 +5,7 @@ from itertools import chain
 import torch
 
 from ...Model_system import System
-from ..framework import TestSampleOrder, step_lr, unpack_batch
-from ..weatherbench import target_fields, validate_data_config
+from ..utils import TestSampleOrder, build_step_lr, target_fields, validate_data_config
 from .Stage1_model import FrameCodec, PatchDiscriminator
 
 
@@ -33,7 +32,7 @@ class Model(System):
         optimizer = torch.optim.AdamW(filter(lambda p: p.requires_grad, params),
                                       lr=cfg.learning_rate, weight_decay=cfg.weight_decay)
         self._last_configured_optimizer = optimizer
-        return {"optimizer": optimizer, "lr_scheduler": step_lr(self, optimizer)}
+        return {"optimizer": optimizer, "lr_scheduler": build_step_lr(self, optimizer)}
 
     def forward(self, batch_x, batch_y=None, **kwargs):
         return self.model(target_fields(batch_x, self.configs))
@@ -56,7 +55,7 @@ class Model(System):
                 torch.nn.utils.clip_grad_norm_(self.discriminator.parameters(), limit)
 
     def training_step(self, batch, batch_idx):
-        history, target, _ = unpack_batch(batch)
+        history, target, _ = self.unpack_batch(batch)
         frames = torch.cat((target_fields(history, self.configs), target_fields(target, self.configs)), dim=1)
         # The upstream codec trains on individual frames, not entire video volumes.
         index = torch.randint(frames.shape[1], (frames.shape[0],), device=frames.device)
@@ -70,7 +69,7 @@ class Model(System):
         return {"loss": loss, "train_loss": loss.detach(), "batch_size": history.shape[0]}
 
     def validation_step(self, batch, batch_idx):
-        _, target, _ = unpack_batch(batch)
+        _, target, _ = self.unpack_batch(batch)
         label = target_fields(target, self.configs)
         prediction, _, loss = self._reconstruction_loss(label)
         return {"val_loss": loss.detach(), "batch_size": label.shape[0],
@@ -90,7 +89,7 @@ class Model(System):
 
     def test_step(self, batch, batch_idx):
         # Stage1 evaluates reconstruction of known frames. Only Stage2 is a forecaster.
-        _, target, _ = unpack_batch(batch)
+        _, target, _ = self.unpack_batch(batch)
         count, saved = self._test_order.next_batch(target.shape[0])
         if count == 0:
             return

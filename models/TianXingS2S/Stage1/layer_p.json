@@ -1,0 +1,42 @@
+{
+    "0": {
+        "description": "单卡模式：所有层统一留在主卡",
+        "mode": "single"
+    },
+    "1": {
+        "description": "2卡单组VQ切分（适配单变量/单球层数据集）：编码器与量化层留主卡，解码器放第2卡",
+        "default_slot": 1,
+        "rules": [
+            {"module": "codecs.0.encoder", "slot": 1},
+            {"module": "codecs.0.quant_conv", "slot": 1},
+            {"module": "codecs.0.quantize", "slot": 1},
+            {"module": "codecs.0.post_quant_conv", "slot": 2},
+            {"module": "codecs.0.decoder", "slot": 2}
+        ]
+    },
+    "2": {
+        "description": "2卡双球层VQ切分（适配含大气+边界变量的多变量数据集，如 wind_1m/cef）：大气组留主卡，边界组放第2卡",
+        "default_slot": 1,
+        "rules": [
+            {"module": "codecs[0:1]", "slot": 1},
+            {"module": "codecs[1:2]", "slot": 2}
+        ]
+    },
+    "3": {
+        "description": "2卡原生12组VQ切分（适配81通道原生S2S数据）：前6组留主卡，后6组放第2卡",
+        "default_slot": 1,
+        "rules": [
+            {"module": "codecs[0:6]", "slot": 1},
+            {"module": "codecs[6:12]", "slot": 2}
+        ]
+    },
+    "4": {
+        "description": "3卡原生12组VQ切分（适配81通道原生S2S数据）：每4组分配到1张卡",
+        "default_slot": 1,
+        "rules": [
+            {"module": "codecs[0:4]", "slot": 1},
+            {"module": "codecs[4:8]", "slot": 2},
+            {"module": "codecs[8:12]", "slot": 3}
+        ]
+    }
+}

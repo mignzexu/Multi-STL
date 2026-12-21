@@ -1,0 +1,36 @@
+{
+    "0": {
+        "description": "单卡模式：所有层统一留在主卡",
+        "mode": "single"
+    },
+    "1": {
+        "description": "2卡层分配：冻结DCAE与双流块留主卡，单流块与输出头放第2卡（EMA对称分布）",
+        "default_slot": 1,
+        "rules": [
+            {"module": "codec", "slot": 1},
+            {"module": "denoiser.transformer_blocks[:]", "slot": 1},
+            {"module": "denoiser.single_transformer_blocks[:]", "slot": 2},
+            {"module": "denoiser.norm_out", "slot": 2},
+            {"module": "denoiser.proj_out", "slot": 2},
+            {"module": "ema.transformer_blocks[:]", "slot": 1},
+            {"module": "ema.single_transformer_blocks[:]", "slot": 2},
+            {"module": "ema.norm_out", "slot": 2},
+            {"module": "ema.proj_out", "slot": 2}
+        ]
+    },
+    "2": {
+        "description": "3卡层分配：冻结DCAE留主卡，双流块放第2卡，单流块与输出头放第3卡（EMA对称分布）",
+        "default_slot": 1,
+        "rules": [
+            {"module": "codec", "slot": 1},
+            {"module": "denoiser.transformer_blocks[:]", "slot": 2},
+            {"module": "denoiser.single_transformer_blocks[:]", "slot": 3},
+            {"module": "denoiser.norm_out", "slot": 3},
+            {"module": "denoiser.proj_out", "slot": 3},
+            {"module": "ema.transformer_blocks[:]", "slot": 2},
+            {"module": "ema.single_transformer_blocks[:]", "slot": 3},
+            {"module": "ema.norm_out", "slot": 3},
+            {"module": "ema.proj_out", "slot": 3}
+        ]
+    }
+}

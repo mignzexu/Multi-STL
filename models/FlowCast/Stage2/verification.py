@@ -87,10 +87,12 @@ class EnsembleVerification:
                 for size, scale in enumerate(self.scales):
                     self.fractions[channel][:, index, size] += _fraction_sums(events, scale)
 
-    def result(self, reduce_sum):
-        # Reduce sufficient statistics once; never average already-divided per-rank scores.
+    def result(self, reduce_sum=None):
+        # Reduce sufficient statistics once; keep optional reduce_sum callable for compatibility.
         parts = [self.samples, self.crps, self.mse, *self.counts, *self.fractions]
-        merged = reduce_sum(torch.cat([part.flatten() for part in parts]))
+        merged = torch.cat([part.flatten() for part in parts])
+        if reduce_sum is not None:
+            merged = reduce_sum(merged)
         if not torch.isfinite(merged).all():
             raise ValueError("FlowCast test predictions or targets produced non-finite scores")
         restored = [part.reshape(template.shape) for part, template in

@@ -1,0 +1,32 @@
+{
+    "0": {
+        "description": "单卡模式：所有层统一留在主卡",
+        "mode": "single"
+    },
+    "1": {
+        "description": "2卡层分配：编码器留主卡，解码器放第2卡",
+        "default_slot": 1,
+        "rules": [
+            {"module": "vae.encoder", "slot": 1},
+            {"module": "vae.quant_conv", "slot": 1},
+            {"module": "vae.post_quant_conv", "slot": 2},
+            {"module": "vae.decoder", "slot": 2}
+        ]
+    },
+    "2": {
+        "description": "3卡层分配：编码器留主卡，解码器按前后半段切分至第2/3卡",
+        "default_slot": 1,
+        "rules": [
+            {"module": "vae.encoder", "slot": 1},
+            {"module": "vae.quant_conv", "slot": 1},
+            {"module": "vae.post_quant_conv", "slot": 2},
+            {"module": "vae.decoder.conv_in", "slot": 2},
+            {"module": "vae.decoder.mid_block", "slot": 2},
+            {"module": "vae.decoder.up_blocks[0:2]", "slot": 2},
+            {"module": "vae.decoder.up_blocks[2:]", "slot": 3},
+            {"module": "vae.decoder.conv_norm_out", "slot": 3},
+            {"module": "vae.decoder.conv_act", "slot": 3},
+            {"module": "vae.decoder.conv_out", "slot": 3}
+        ]
+    }
+}

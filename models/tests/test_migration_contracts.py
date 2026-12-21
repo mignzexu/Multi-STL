@@ -120,11 +120,22 @@ class MigrationContractTests(unittest.TestCase):
 
 
     def test_ladcast_routes_stage_classes(self):
-        from models.LaDCast import resolve_model
+        from Instrument.models import Model_Instrument
+        from models.LaDCast import LaDCast_Config, resolve_model
         from models.LaDCast.Model import CodecStage, DiffusionStage
 
         for stage, expected in (("Stage1", CodecStage), ("Stage2", DiffusionStage)):
-            self.assertIs(resolve_model(Namespace(train_stage=stage)), expected)
+            with self.subTest(stage=stage):
+                self.assertIs(resolve_model(Namespace(train_stage=stage)), expected)
+                instrument = Model_Instrument(Namespace(load_model="ladcast", train_stage=stage), mode="test")
+                self.assertIs(instrument.model, expected)
+                cfg = LaDCast_Config(None, stage).model_config
+                self.assertNotIn("train_stage", cfg)
+                self.assertNotIn("gradient_clip_val", cfg)
+                self.assertNotIn("limit_train_batches", cfg)
+                self.assertNotIn("limit_val_batches", cfg)
+                with self.assertRaises(ValueError):
+                    LaDCast_Config("nonexistent_preset", stage)
 
 
     def test_ladcast_spherical_convolution_backpropagates_through_poles(self):
@@ -144,11 +155,38 @@ class MigrationContractTests(unittest.TestCase):
 
 
     def test_tianxing_s2s_routes_stage_classes(self):
-        from models.TianXingS2S import resolve_model
+        from Instrument.models import Model_Instrument
+        from models.TianXingS2S import TianXing_Config, resolve_model
         from models.TianXingS2S.Model import CodecStage, DiffusionStage
 
         for stage, expected in (("Stage1", CodecStage), ("Stage2", DiffusionStage)):
-            self.assertIs(resolve_model(Namespace(train_stage=stage)), expected)
+            with self.subTest(stage=stage):
+                self.assertIs(resolve_model(Namespace(train_stage=stage)), expected)
+                instrument = Model_Instrument(Namespace(load_model="tianxing_s2s", train_stage=stage), mode="test")
+                self.assertIs(instrument.model, expected)
+                cfg = TianXing_Config(None, stage).model_config
+                self.assertNotIn("train_stage", cfg)
+                with self.assertRaises(ValueError):
+                    TianXing_Config("nonexistent_preset", stage)
+
+    def test_flowcast_routes_stage_classes_and_validates_configs(self):
+        from Instrument.models import Model_Instrument
+        from models.FlowCast import FlowCast_Config, resolve_model
+        from models.FlowCast.Stage1.Model import Model as Stage1Model
+        from models.FlowCast.Stage2.Model import Model as Stage2Model
+
+        for stage, expected in (("Stage1", Stage1Model), ("Stage2", Stage2Model)):
+            with self.subTest(stage=stage):
+                self.assertIs(resolve_model(Namespace(train_stage=stage)), expected)
+                instrument = Model_Instrument(Namespace(load_model="flowcast", train_stage=stage), mode="test")
+                self.assertIs(instrument.model, expected)
+                cfg = FlowCast_Config(None, stage).model_config
+                self.assertNotIn("train_stage", cfg)
+                self.assertNotIn("gradient_clip_val", cfg)
+                self.assertNotIn("limit_train_batches", cfg)
+                self.assertNotIn("limit_val_batches", cfg)
+                with self.assertRaises(ValueError):
+                    FlowCast_Config("nonexistent_preset", stage)
 
 
     def test_tianxing_native_rectangular_positions_keep_projection_state(self):

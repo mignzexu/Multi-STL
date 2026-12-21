@@ -1,0 +1,50 @@
+{
+    "0": {
+        "description": "单卡模式：所有层统一留在主卡",
+        "mode": "single"
+    },
+    "1": {
+        "description": "2卡层分配：冻结VQ与双流编码器留主卡，OTB交互块与双流解码器放第2卡",
+        "default_slot": 1,
+        "rules": [
+            {"module": "denoiser.atm_encoder[:]", "slot": 1},
+            {"module": "denoiser.bound_encoder[:]", "slot": 1},
+            {"module": "denoiser.interaction_blocks[:]", "slot": 2},
+            {"module": "denoiser.atm_decoder[:]", "slot": 2},
+            {"module": "denoiser.bound_decoder[:]", "slot": 2},
+            {"module": "denoiser.hidden_merge", "slot": 2},
+            {"module": "denoiser.norm_out", "slot": 2},
+            {"module": "denoiser.proj_out", "slot": 2}
+        ]
+    },
+    "2": {
+        "description": "3卡层分配：双流编码器留主卡，OTB交互块放第2卡，双流解码器与输出头放第3卡",
+        "default_slot": 1,
+        "rules": [
+            {"module": "denoiser.atm_encoder[:]", "slot": 1},
+            {"module": "denoiser.bound_encoder[:]", "slot": 1},
+            {"module": "denoiser.interaction_blocks[:]", "slot": 2},
+            {"module": "denoiser.atm_decoder[:]", "slot": 3},
+            {"module": "denoiser.bound_decoder[:]", "slot": 3},
+            {"module": "denoiser.hidden_merge", "slot": 3},
+            {"module": "denoiser.norm_out", "slot": 3},
+            {"module": "denoiser.proj_out", "slot": 3}
+        ]
+    },
+    "3": {
+        "description": "4卡层分配（适合 default 20层OTB交互块）：编码器与前5层OTB留主卡，中段OTB分至第2/3卡，解码器与输出头放第4卡",
+        "default_slot": 1,
+        "rules": [
+            {"module": "denoiser.atm_encoder[:]", "slot": 1},
+            {"module": "denoiser.bound_encoder[:]", "slot": 1},
+            {"module": "denoiser.interaction_blocks[0:5]", "slot": 1},
+            {"module": "denoiser.interaction_blocks[5:13]", "slot": 2},
+            {"module": "denoiser.interaction_blocks[13:]", "slot": 3},
+            {"module": "denoiser.atm_decoder[:]", "slot": 4},
+            {"module": "denoiser.bound_decoder[:]", "slot": 4},
+            {"module": "denoiser.hidden_merge", "slot": 4},
+            {"module": "denoiser.norm_out", "slot": 4},
+            {"module": "denoiser.proj_out", "slot": 4}
+        ]
+    }
+}

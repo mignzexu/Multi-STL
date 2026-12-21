@@ -746,15 +746,19 @@ class Diffusion_Model(ModelMixin, ConfigMixin, PeftAdapterMixin):
         for block in self.bound_decoder:
             bound_hidden_state = run_block(block, bound_hidden_state, None, None, None, time_condition, *shape)
 
-        # 2. Concatenate the hidden states
+        # 2. Concatenate the hidden states (align streams if split across LayerParallel slots)
+        if bound_hidden_state.device != atm_hidden_state.device:
+            bound_hidden_state = bound_hidden_state.to(atm_hidden_state.device, non_blocking=True)
         hidden_states = torch.cat([atm_hidden_state, bound_hidden_state], dim=-1)
         hidden_states = self.hidden_merge(hidden_states)
 
         # 3. Normalization
-        shift, scale = (
-            self.scale_shift_table[None] + embedded_timestep[:, None].to(self.scale_shift_table.device)
-        ).chunk(2, dim=1)
         hidden_states = self.norm_out(hidden_states)
+        out_device = hidden_states.device
+        shift, scale = (
+            self.scale_shift_table[None].to(out_device, non_blocking=True)
+            + embedded_timestep[:, None].to(out_device, non_blocking=True)
+        ).chunk(2, dim=1)
 
         # 4. Modulation
         hidden_states = hidden_states * (1 + scale) + shift

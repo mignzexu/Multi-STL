@@ -44,7 +44,10 @@ class VelocityField(nn.Module):
         observed = history[..., :self.channels]
         if self.aux_projection is not None:
             observed = observed + history[..., self.channels:]
-        return self.unet(time, state, observed)
+        out = self.unet(time, state, observed)
+        if out.device != state.device:
+            out = out.to(state.device, non_blocking=True)
+        return out
 
 
 class LatentFlow(nn.Module):
@@ -52,7 +55,7 @@ class LatentFlow(nn.Module):
 
     def __init__(self, cfg, codec):
         super().__init__()
-        self.codec = codec  # ModelLoader keeps its VAE in eval even during training.
+        self.codec = codec  # FrozenCodec keeps its VAE in eval even during training.
         self.field = VelocityField(cfg, codec.model)
         self.ema = deepcopy(self.field).requires_grad_(False).eval()
         self.history_frames, self.block_frames = cfg.total_seq
@@ -73,7 +76,8 @@ class LatentFlow(nn.Module):
     @torch.no_grad()
     def update_ema(self):
         for averaged, current in zip(self.ema.parameters(), self.field.parameters()):
-            averaged.lerp_(current, 1 - self.decay)
+            source = current if current.device == averaged.device else current.to(averaged.device, non_blocking=True)
+            averaged.lerp_(source, 1 - self.decay)
 
     @torch.no_grad()
     def fit_latent_stats(self, histories):
@@ -100,6 +104,8 @@ class LatentFlow(nn.Module):
 
     def encode(self, pixels):
         z = self.codec.model.encode(pixels).movedim(2, -1).float()
+        if z.device != self.latent_mean.device:
+            z = z.to(self.latent_mean.device, non_blocking=True)
         return (z - self.latent_mean) / self.latent_std
 
     def encode_history(self, history):
@@ -143,4 +149,7 @@ class LatentFlow(nn.Module):
                                    steps=steps, generator=generator)
         # [B,M,T,h,w,C] -> [B,M,T,C,h,w]. Decode each member before taking a mean.
         latent = samples[..., :self.ema.channels].movedim(-1, -3)
-        return self.codec.model.decode(latent * self.latent_std + self.latent_mean)
+        decoded = self.codec.model.decode(latent * self.latent_std + self.latent_mean)
+        if decoded.device != history.device:
+            decoded = decoded.to(history.device, non_blocking=True)
+        return decoded

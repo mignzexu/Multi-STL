@@ -1,21 +1,52 @@
-# TianXing-S2S 原生接口
+# TianXing-S2S
 
-该模型接收调用方提供的原生输入张量。原模型按日输入两帧历史，扩散预测下一天的 64 通道潜变量并自回归。64 通道保持论文发布代码的顺序，其中 48 个属于大气流，16 个属于边界流。耦合网络保留双向最优传输及 Sinkhorn 迭代，使用发布配置的 UniPC 采样和潜变量尺度。
+注册键为 `tianxing_s2s`。两阶段模型：Stage1 训练分组 VQ-VAE（`CodecBank`），Stage2 冻结 Stage1 权重，在潜空间训练大气-边界层双向最优传输（OTB + Sinkhorn）耦合扩散去噪器（`Diffusion_Model` + `UniPCMultistepScheduler`）。
 
-| 模式 | 输入 | 框架预报输出 |
-|---|---|---|
-| `fields` Stage1 | 81 个物理场通道 | 81 通道 VQ 重建 |
-| `fields` Stage2 | 81 通道历史和日历，加载冻结的 Stage1 | 原评估脚本解码的 71 个物理场通道 |
-| `latent` Stage2 | 64 通道历史潜变量和日历 | 完整的 64 通道潜变量 |
+## 智能通道与数据集适配
 
-原版物理网格为 `120×240`，潜网格为 `30×60`。通道顺序定义在 `schema.py`。训练、验证和推理使用目标日的年内日历条件，和作者评估入口的目标日索引一致。作者发布的训练脚本使用窗口首日。
+`schema.py` 中的 `resolve_channel_schema` 会根据数据集配置自动识别并选择通道方案（由配置项 `tianxing_adapt_to_dataset` 控制，默认开启）：
 
-## 数据接口
+| 模式 | 触发条件 | Stage1 VQ 分组 | Stage2 扩散流 | 日历条件 |
+|---|---|---|---|---|
+| **原生物理场** (`native_fields`) | `in_category == FIELD_NAMES`（81 通道） | 原版 12 组 VQ（48 大气 + 16 边界潜通道） | 48 大气 + 16 边界，输出 71 发布通道 | 必需 `[B,T,2]` `calendar` |
+| **原生潜空间** (`native_latent`) | `in_category == LATENT_NAMES`（64 通道） | 跳过 Stage1 | 48 大气 + 16 边界，输出 64 潜通道 | 必需 `[B,T,2]` `calendar` |
+| **多变量自适应** (`adaptive`) | 同时含大气变量与边界变量（如 `wind_1m`、`cef` 的 `orography`/`lsm`/`terrain`） | 自动拆为 `atm` 与 `bound` 两组 VQ（默认 6 + 2 潜通道） | 大气与边界双流 OTB 耦合，输出 `out_category` | 可选（无则用零日历条件） |
+| **单变量/单球层自适应** (`adaptive`) | 单变量或全大气变量（如 `tp_1s`、`test`、`SDweather`） | 单组 `main` VQ（默认 8 潜通道 = 6 + 2） | 双流 OTB 耦合，输出 `out_category` | 可选（无则用零日历条件） |
 
-Stage2 调用为 `model(history, calendar=timecode)`。历史张量为 `[B,2,C,H,W]`，日历为 `[B,T,2]`，需覆盖历史和所有预报日期，第一项是 `[0,1]` 的年内时间比例。训练批次为 `(history, target, {"calendar": timecode})`。原生输入依赖完整的物理场或预编码潜变量及日期。
+多帧数据集窗口（如 `total_seq=[12, 12]` 或 `[18, 18]`）在 Stage2 训练时从窗口内随机采样连续 3 帧 `(2历史 -> 1目标)` 转移三元组，验证和测试时从最后 2 帧历史按 UniPC 自回归滚动预测全部 `test_seq` 步。
 
-前向自检可运行 `python -m models.TianXingS2S.TianXing_model`。训练类从模型包导入，由调用方传入现有加载器产生的 `[B,T,C,H,W]` 张量。
+## 配置预设（`config.py`）
 
-模型配置类可读取 `models/TianXingS2S/configs/<阶段>/<配置名>.json`。Stage1 默认使用较小的 VQ 宽度和码本从零训练。Stage2 默认结构尺寸与发布扩散配置一致，字段模式恢复时核验其 VQ 工程。集合接口保留独立成员，框架以集合均值计算指标。
+两阶段配置均以独立硬编码字典定义在 `models/TianXingS2S/config.py` 的 `CONFIGS` 中（未传 `-mc` 默认 `default`，非法 `-mc` 报 `ValueError`）：
+
+- **Stage1**：
+  - `default`：严格对齐原版论文 `config.py`（`[256, 512, 512]`、4 层/块、码本 `1572864`、`CosineAnnealingLR(eta_min=5e-6)`）
+  - `compact`：轻量实用配置（`[32, 64, 64]`、2 层/块、码本 `1024`），适合 WeatherBench / 单卡训练
+  - `smoke`：极小冒烟配置（`[8, 8, 8]`、1 层/块、码本 `8`）
+- **Stage2**：
+  - `default`：严格对齐原版论文扩散结构（8 heads × 128 dim、6 编码层 / 20 OTB 交互层 / 10 解码层、15 步 UniPC、`AdamW(betas=(0.9, 0.95), wd=0.04)` + `warmup=1500` cosine 调度）
+  - `compact`：轻量扩散配置（4 heads × 64 dim、2/4/2 层，默认加载 `tianxing_vq_compact`）
+  - `smoke`：极小冒烟配置（2 heads × 8 dim、1/1/1 层，默认加载 `tianxing_vq_smoke`）
+
+## 训练与测试示例（WeatherBench）
+
+```bash
+# 轻量配置示例（tp_1s 或 wind_1m）
+python main.py --train -mod tianxing_s2s -ts Stage1 -mc compact -ds weatherbench -dc tp_1s -ex tianxing_vq_compact --gpus 0 -b 4 -e 100
+python main.py --train -mod tianxing_s2s -ts Stage2 -mc compact -ds weatherbench -dc tp_1s -ex tianxing_tp --gpus 0 -b 2 -e 100
+python main.py --test -ex tianxing_tp --gpus 0 -b 2 --save
+```
+
+## 多卡层分配（`LayerParallel`）
+
+- `Stage1/layer_p.json`：`0` 单卡、`1` 双卡单组 VQ 编解码切分、`2` 双卡双球层 VQ 切分、`3` 双卡原生 12 组 VQ 切分、`4` 三卡原生 12 组 VQ 切分。
+- `Stage2/layer_p.json`：`0` 单卡、`1` 双卡（编码器 vs 交互+解码器）、`2` 三卡（编码器 / 交互块 / 解码器）、`3` 四卡（适合 `default` 20 层 OTB 交互块）。
+
+## 回归与原版一致性测试
+
+```bash
+python -m pytest models/tests/test_tianxing_parity.py -q
+python -m models.TianXingS2S.TianXing_model
+```
 
 [论文](https://www.nature.com/articles/s41612-026-01572-9) · [作者代码](https://github.com/yuxuan-9909/TianXing-S2S)
